@@ -217,11 +217,12 @@ const ZWSP = "\u200B"
 // `xhttps://a.co/@org` is not mistaken for one. An "@" straight after a
 // ";"-less character reference (`&nbsp@org`) is defused as well.
 const URL_OR_MENTION =
-  /(?<![^\s*_~(])https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>()[\]*_~`"'|]*)?|(?:(?<![A-Za-z0-9])|(?<=&#?[A-Za-z0-9]{1,32}))@(?=[A-Za-z0-9])/g
+  /(?<![^\s*_~(])https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>()[\]*_~`"'|]*)?|(?:(?<![A-Za-z0-9])|(?<=&[A-Za-z][A-Za-z0-9]{1,31})|(?<=#[xX]?[0-9a-fA-F]+))@/g
 
-// Character references GitHub decodes to "@" before it looks for mentions.
-// Numeric ones work without the ";" inside raw HTML, so it is optional here.
-const AT_ENTITY = /&(?=#0*64(?![0-9])|#[xX]0*40(?![0-9a-fA-F])|commat;)/g
+// Numeric character references (`&#64;`, `&#x40`, `&#111;` …) can spell an
+// "@" or the name after it, with or without the ";" and with any number of
+// leading zeros. Rather than chase each spelling, every one is shown as typed.
+const AT_ENTITY = /&(?=#[0-9xX]|commat;)/g
 
 /**
  * Make reporter-supplied text safe to place in an issue or comment body.

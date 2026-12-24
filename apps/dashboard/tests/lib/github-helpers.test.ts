@@ -189,18 +189,24 @@ test("mentions hidden behind links, emphasis and character references are defuse
     "<div>&#x40org/team</div>",
     "<div>&nbsp@org/team</div>",
     "<div>&#32@org/team</div>",
+    `<div>&#${"0".repeat(40)}64org/team</div>`,
+    `<div>&#${"0".repeat(40)}32@org/team</div>`,
+    "@&#111;rg/team",
+    "@&#x6f;rg/team",
   ]
   for (const input of hostile) {
     const out = neutralizeUntrusted(input)
-    expect(out).not.toContain("@org")
-    expect(out).not.toMatch(/&(#0*64(?![0-9])|#[xX]0*40(?![0-9a-fA-F])|commat;)/)
+    // No "@" is left touching a name, and no reference that could decode
+    // into one survives.
+    expect(out).not.toMatch(/@[A-Za-z0-9&]/)
+    expect(out).not.toMatch(/&(#[0-9xX]|commat;)/)
   }
   // Ordinary text is left as written.
   expect(neutralizeUntrusted("bob@corp.example")).toBe("bob@corp.example")
   expect(neutralizeUntrusted("https://medium.com/@writer/post")).toBe(
     "https://medium.com/@writer/post",
   )
-  expect(neutralizeUntrusted("Tom &amp; Jerry &#65; &copy;")).toBe("Tom &amp; Jerry &#65; &copy;")
+  expect(neutralizeUntrusted("Tom &amp; Jerry &copy; R&D")).toBe("Tom &amp; Jerry &copy; R&D")
 })
 
 // Reports arrive from an anonymous public intake, so everything below treats
