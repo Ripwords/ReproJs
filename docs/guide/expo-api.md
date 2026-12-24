@@ -30,9 +30,9 @@ import { ReproProvider } from "@reprojs/expo"
 | `queue.maxReports` | `number` | `5` | Max queued reports before oldest is evicted. |
 | `queue.maxBytes` | `number` | `33_554_432` (32 MB) | Byte cap across all queued attachments. Keep it above the 25 MB the form lets a reporter attach plus the screenshot; a single report that exceeds it is refused at submit time with a visible error, never queued and never dropped. |
 | `queue.backoffMs` | `number[]` | `[1000, 5000, 30000, 120000]` | Retry delays per attempt. |
-| `queue.maxAttempts` | `number` | `10` | Retries before a report is given up on. |
+| `queue.maxAttempts` | `number` | `10` | Server errors (5xx) before a report is given up on. Being offline, timeouts and rate limits (429) never use up attempts; the report stays queued and is retried with backoff. |
 | `queue.submitTimeoutMs` | `number` | `60_000` | Abort one upload attempt after this long; the report is retried on the next flush. |
-| `redact.headerDenylist` | `string[]` | `["authorization", "cookie", "x-api-key"]` | Case-insensitive header names that get `[redacted]` in the network entry. |
+| `redact.headerDenylist` | `string[]` | `["authorization", "cookie", "x-api-key"]` | Extra case-insensitive header names to redact. Only a short list of harmless headers (such as `content-type`) keep their values; every other header is logged by name with the value `[redacted]`. Sensitive URL query params (tokens, codes, keys) are redacted too. |
 | `redact.bodyRedactKeys` | `string[]` | `["password", "token", "secret"]` | Reserved for v1.1 body capture. |
 | `theme.accent` | `string` | `"#6366f1"` | Reserved; v1 UI uses the flame accent internally. |
 | `theme.mode` | `"auto" \| "light" \| "dark"` | `"auto"` | Reserved for v1.1. |

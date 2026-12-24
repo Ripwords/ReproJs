@@ -358,9 +358,15 @@ The replay recorder masks password fields and anything you tag with `data-repro-
 
 Tune with `replay.masking`:
 
-- `"strict"` — mask all inputs + text
-- `"moderate"` — default; mask sensitive inputs + `data-repro-mask`
-- `"minimal"` — mask only password fields
+- `"strict"` — mask all inputs and all page text
+- `"moderate"` — default; mask password / email / tel / number inputs, payment and password autofill fields, plus anything under `data-repro-mask` or `maskSelectors`
+- `"minimal"` — mask password fields, payment and password autofill fields, and anything you tag
+
+Good to know:
+
+- Tags and selectors cover everything inside the element, not just the element itself: `data-repro-mask` and `maskSelectors` mask the inputs and text inside; `data-repro-block` and `blockSelectors` drop the whole subtree.
+- A password field stays masked after a "show password" toggle switches it to `type="text"`.
+- The older names `data-feedback-mask` and `data-feedback-block` still work.
 
 ### Denylisted cookies / headers
 
