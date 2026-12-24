@@ -366,6 +366,36 @@ describe("Reporter", () => {
     expect(findButtonByText(root, "Back").disabled).toBe(false)
   })
 
+  test("a failed send followed by a resend reuses one idempotency key; a new wizard gets a new one", async () => {
+    const keys: unknown[] = []
+    let attempt = 0
+    const onSubmit = async (p: unknown) => {
+      keys.push((p as { idempotencyKey?: unknown }).idempotencyKey)
+      attempt++
+      return attempt === 1 ? { ok: false, message: "Upload timed out" } : { ok: true }
+    }
+    const win = setupDom()
+    const root = renderReporter(win, { gallery: null, onSubmit })
+    await flush()
+    await fillTitleAndContinue(win, root)
+    findButtonByText(root, "Send report").click()
+    await flush()
+    findButtonByText(root, "Send report").click() // manual resend after the error
+    await flush()
+
+    const root2 = renderReporter(win, { gallery: null, onSubmit })
+    await flush()
+    await fillTitleAndContinue(win, root2)
+    findButtonByText(root2, "Send report").click()
+    await flush()
+
+    expect(keys).toHaveLength(3)
+    expect(typeof keys[0]).toBe("string")
+    expect((keys[0] as string).length).toBeGreaterThan(8)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+  })
+
   test("omits the Media summary line when nothing is selected", async () => {
     const win = setupDom()
     const root = renderReporter(win, { gallery: null })

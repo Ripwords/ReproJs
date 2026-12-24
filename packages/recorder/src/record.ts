@@ -196,6 +196,10 @@ export function createRecorder(opts: RecorderOptions): Recorder {
     // push the resumed marker so it lands inside the now-corrected window.
     buffer.resume()
     buffer.push({ type: EventType.Custom, data: { tag: "resumed", payload: {} }, timestamp: now() })
+    // Re-baseline: the buffer may have been cleared by a submitted report,
+    // and DOM changes made while paused were not recorded, so incremental
+    // events from here on need a fresh snapshot to replay against.
+    takeCheckoutSnapshot()
   }
 
   return {
@@ -206,6 +210,7 @@ export function createRecorder(opts: RecorderOptions): Recorder {
     peek: () => buffer.peek(),
     async flushGzipped({ maxBytes }) {
       const events = buffer.flush()
+      takeCheckoutSnapshot()
       return gzipEvents(events, { maxBytes })
     },
     async snapshotGzipped({ maxBytes }) {
@@ -213,6 +218,9 @@ export function createRecorder(opts: RecorderOptions): Recorder {
     },
     clear: () => {
       buffer.flush()
+      // An empty buffer has no baseline; without a new one everything
+      // recorded next is unplayable. No-op while paused — resume() does it.
+      takeCheckoutSnapshot()
     },
   }
 }

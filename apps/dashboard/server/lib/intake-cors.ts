@@ -16,7 +16,9 @@ export function applyIntakePreflightCors(event: H3Event) {
   setHeaders(event, {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    // Idempotency-Key: the web SDK sends it on every report so a retried
+    // upload is deduplicated; without it here the browser blocks the POST.
+    "Access-Control-Allow-Headers": "Content-Type, Idempotency-Key",
     "Access-Control-Max-Age": "600",
     Vary: "Origin",
   })

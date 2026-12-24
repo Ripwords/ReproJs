@@ -51,7 +51,9 @@ export function snapshotSystemInfo(): SystemInfo {
     connection: conn
       ? { effectiveType: conn.effectiveType, rtt: conn.rtt, downlink: conn.downlink }
       : undefined,
-    pageUrl: location.href,
+    // The intake schema caps pageUrl at 2048 chars; a longer one would get the
+    // whole report rejected with a 400.
+    pageUrl: location.href.slice(0, 2048),
     referrer,
     timestamp: new Date().toISOString(),
   }

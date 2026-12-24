@@ -87,4 +87,57 @@ describe("createMask", () => {
       expect(mask.shouldBlock(doc.getElementById("d") as HTMLElement)).toBe(true)
     })
   })
+  test("the documented data-repro-mask / data-repro-block names work like the legacy data-feedback-* ones", () => {
+    withDOM(
+      `<input type=text id=own data-repro-mask><div data-repro-mask><input type=text id=child></div><input type=text id=plain><div data-repro-block><span id=blocked>secret</span></div><span id=open>ok</span>`,
+      (doc) => {
+        const mask = createMask({ masking: "minimal" })
+        expect(mask.shouldMaskInput(doc.getElementById("own") as HTMLInputElement)).toBe(true)
+        expect(mask.shouldMaskInput(doc.getElementById("child") as HTMLInputElement)).toBe(true)
+        expect(mask.shouldMaskInput(doc.getElementById("plain") as HTMLInputElement)).toBe(false)
+        expect(mask.shouldBlock(doc.getElementById("blocked") as Element)).toBe(true)
+        expect(mask.shouldBlock(doc.getElementById("open") as Element)).toBe(false)
+      },
+    )
+  })
+
+  test("a password input toggled to type=text ('show password') stays masked", () => {
+    for (const masking of ["moderate", "minimal"] as const) {
+      withDOM(`<input type=password id=p value=hunter2><input type=text id=t>`, (doc) => {
+        const mask = createMask({ masking })
+        const p = doc.getElementById("p") as HTMLInputElement
+        expect(mask.shouldMaskInput(p)).toBe(true) // seen as a password by the snapshot
+        p.setAttribute("type", "text")
+        expect(mask.shouldMaskInput(p)).toBe(true)
+        // An input that was never a password is unaffected.
+        expect(mask.shouldMaskInput(doc.getElementById("t") as HTMLInputElement)).toBe(false)
+      })
+    }
+  })
+
+  test("autocomplete password / credit-card hints are sensitive even on type=text, in every mode", () => {
+    withDOM(
+      `<input type=text id=cur autocomplete="current-password"><input type=text id=new autocomplete="section-a NEW-PASSWORD"><input type=text id=cc autocomplete="cc-number"><select id=exp autocomplete="cc-exp-month"></select><input type=text id=name autocomplete="name"><input type=text id=off autocomplete="off">`,
+      (doc) => {
+        const mask = createMask({ masking: "minimal" })
+        for (const id of ["cur", "new", "cc", "exp"]) {
+          expect(mask.shouldMaskInput(doc.getElementById(id) as HTMLInputElement)).toBe(true)
+        }
+        for (const id of ["name", "off"]) {
+          expect(mask.shouldMaskInput(doc.getElementById(id) as HTMLInputElement)).toBe(false)
+        }
+      },
+    )
+  })
+
+  test("maskSelectors matching an ancestor masks the inputs inside it", () => {
+    withDOM(
+      `<form class=billing><label><input type=text id=in></label></form><input id=out>`,
+      (doc) => {
+        const mask = createMask({ masking: "minimal", maskSelectors: [".billing", ":::bad"] })
+        expect(mask.shouldMaskInput(doc.getElementById("in") as HTMLInputElement)).toBe(true)
+        expect(mask.shouldMaskInput(doc.getElementById("out") as HTMLInputElement)).toBe(false)
+      },
+    )
+  })
 })

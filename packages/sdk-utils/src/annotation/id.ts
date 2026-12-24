@@ -22,3 +22,6 @@ export function newShapeId(): string {
   }
   return uuidv4Fallback()
 }
+
+/** General-purpose UUID (v4 shape) with the same Hermes / insecure-context fallback. */
+export const newUuid = newShapeId

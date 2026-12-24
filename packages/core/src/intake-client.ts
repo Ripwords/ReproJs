@@ -28,6 +28,12 @@ export interface IntakeInput {
   /** Reporter-typed reference to an existing GitHub issue ("#42", URL…). Sent
    * verbatim; the server parses it and a manager confirms it later. */
   relatedIssue?: string
+  /**
+   * Sent as the `Idempotency-Key` header. Pass the same value when resending
+   * the same report so the server returns the existing one instead of storing
+   * a duplicate. Generated per call when omitted.
+   */
+  idempotencyKey?: string
 }
 
 // Maps a media mime type to the file extension used in the multipart part
@@ -76,6 +82,31 @@ function payloadBytes(body: FormData): number {
     total += typeof part === "string" ? part.length : part.size
   })
   return total
+}
+
+// Endpoints whose CORS preflight refused the Idempotency-Key header —
+// dashboards older than the release that allow-lists it. See postReport.
+const endpointsWithoutIdempotency = new Set<string>()
+
+function newIdempotencyKey(): string {
+  // randomUUID is missing on insecure (plain http) pages and old browsers.
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  if (typeof c?.randomUUID === "function") {
+    try {
+      return c.randomUUID()
+    } catch {
+      // fall through
+    }
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`
+}
+
+function isCrossOrigin(endpoint: string): boolean {
+  try {
+    return new URL(endpoint, location.href).origin !== location.origin
+  } catch {
+    return true
+  }
 }
 
 export async function postReport(
@@ -139,13 +170,35 @@ export async function postReport(
     body.set("mediaMeta", new Blob([JSON.stringify(meta)], { type: "application/json" }))
   }
 
-  try {
-    const res = await fetch(`${config.endpoint}/api/intake/reports`, {
+  const idempotencyKey = input.idempotencyKey ?? newIdempotencyKey()
+  const send = (withKey: boolean) =>
+    fetch(`${config.endpoint}/api/intake/reports`, {
       method: "POST",
       body,
       credentials: "omit",
+      ...(withKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
       signal: timeoutSignal(uploadTimeoutMs(payloadBytes(body))),
     })
+
+  try {
+    let res: Response
+    if (endpointsWithoutIdempotency.has(config.endpoint)) {
+      res = await send(false)
+    } else {
+      try {
+        res = await send(true)
+      } catch (err) {
+        // A custom header makes this a preflighted request. A dashboard that
+        // predates the header's allow-listing fails the preflight, which the
+        // browser reports as a plain network error before anything is sent.
+        // Retry once the old way (no header, no preflight) so upgrading the
+        // SDK ahead of the dashboard cannot stop reports from arriving. Not
+        // for timeouts: there the first request may have landed.
+        if (isAbortError(err) || !isCrossOrigin(config.endpoint)) throw err
+        res = await send(false)
+        endpointsWithoutIdempotency.add(config.endpoint)
+      }
+    }
     if (res.ok) {
       const data = (await res.json()) as IntakeResponse
       return { ok: true, id: data.id, replayDisabled: Boolean(data.replayDisabled) }

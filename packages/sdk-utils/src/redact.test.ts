@@ -105,6 +105,39 @@ describe("redactUrl", () => {
     expect(redactUrl("not a url")).toBe("not a url")
   })
 
+  test("redacts relative URLs and returns them in their original relative form", () => {
+    expect(redactUrl("/auth/callback?code=abc&token=xyz")).toBe(
+      "/auth/callback?code=REDACTED&token=REDACTED",
+    )
+    expect(redactUrl("api/users?page=2&API_KEY=s3cret#top")).toBe(
+      "api/users?page=2&API_KEY=REDACTED#top",
+    )
+    expect(redactUrl("?password=hunter2")).toBe("?password=REDACTED")
+    expect(redactUrl("../x?a=1&secret=s&b=2")).toBe("../x?a=1&secret=REDACTED&b=2")
+    expect(redactUrl("//cdn.example.com/x?sig=abc")).toBe("//cdn.example.com/x?sig=REDACTED")
+  })
+
+  test("relative URLs: percent-encoded key names are matched, odd shapes do not throw", () => {
+    expect(redactUrl("/x?to%6ben=abc")).not.toContain("abc")
+    // Valueless flag, empty segments, malformed escape, '?' only inside the fragment.
+    expect(redactUrl("/x?token&&a=%E0%A4%A&b=1")).toBe("/x?token&&a=%E0%A4%A&b=1")
+    expect(redactUrl("/x#frag?token=abc")).toBe("/x#frag?token=abc")
+    expect(redactUrl("/plain/path")).toBe("/plain/path")
+    expect(redactUrl("")).toBe("")
+  })
+
+  test("relative URLs are redacted without a global location (React Native)", () => {
+    const g = globalThis as { location?: unknown }
+    const had = "location" in g
+    const saved = g.location
+    delete g.location
+    try {
+      expect(redactUrl("/cb?access_token=abc")).toBe("/cb?access_token=REDACTED")
+    } finally {
+      if (had) g.location = saved
+    }
+  })
+
   test("accepts custom redact key list", () => {
     const out = redactUrl("https://x/y?custom_key=secret&page=1", ["custom_key"])
     expect(out).toBe("https://x/y?custom_key=REDACTED&page=1")

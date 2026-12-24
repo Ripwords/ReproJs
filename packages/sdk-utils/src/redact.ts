@@ -137,16 +137,44 @@ export function redactUrl(
   url: string,
   redactKeys: readonly string[] = DEFAULT_REDACTED_QUERY_PARAMS,
 ): string {
+  const deny = new Set(redactKeys.map((k) => k.toLowerCase()))
   try {
     const u = new URL(url)
-    const deny = new Set(redactKeys.map((k) => k.toLowerCase()))
     for (const key of u.searchParams.keys()) {
       if (deny.has(key.toLowerCase())) u.searchParams.set(key, "REDACTED")
     }
     return u.toString()
   } catch {
-    return url
+    // Relative URL ("/auth/callback?code=…") or a runtime with a partial URL
+    // implementation (React Native). There is no base to resolve against
+    // outside a browser, so rewrite the query string in place instead — that
+    // also hands the URL back in the relative form it came in.
+    return redactRawQuery(url, deny)
   }
+}
+
+function redactRawQuery(url: string, deny: ReadonlySet<string>): string {
+  const hashAt = url.indexOf("#")
+  const beforeHash = hashAt === -1 ? url : url.slice(0, hashAt)
+  const queryAt = beforeHash.indexOf("?")
+  if (queryAt === -1) return url
+  const query = beforeHash
+    .slice(queryAt + 1)
+    .split("&")
+    .map((pair) => {
+      const eq = pair.indexOf("=")
+      if (eq === -1) return pair
+      const rawKey = pair.slice(0, eq)
+      let key = rawKey
+      try {
+        key = decodeURIComponent(rawKey.replace(/\+/g, " "))
+      } catch {
+        // malformed escape — match on the raw key
+      }
+      return deny.has(key.toLowerCase()) ? `${rawKey}=REDACTED` : pair
+    })
+    .join("&")
+  return `${beforeHash.slice(0, queryAt)}?${query}${hashAt === -1 ? "" : url.slice(hashAt)}`
 }
 
 export function redactBody(body: string | null, opts: { maxBytes: number }): string | null {

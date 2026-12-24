@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Window } from "happy-dom"
-import { EventType, IncrementalSource, NodeType, type SerializedNode } from "./types"
+import {
+  EventType,
+  IncrementalSource,
+  NodeType,
+  type RecorderEvent,
+  type SerializedNode,
+} from "./types"
 import { createRecorder } from "./record"
 
 function findFirstElementByTag(node: SerializedNode, tag: string): SerializedNode | null {
@@ -575,5 +581,103 @@ describe("createRecorder", () => {
     expect(result.bytes).not.toBeNull()
     expect(result.eventCount).toBeGreaterThan(0)
     recorder.stop()
+  })
+  test.each([
+    ["strict", `<p id=t>old</p>`],
+    ["moderate", `<div data-repro-mask><p id=t>old</p></div>`],
+  ] as const)(
+    "text edits recorded by the mutation path are masked (%s mode)",
+    async (masking, html) => {
+      const doc = setupDOM()
+      doc.body.innerHTML = html
+      const recorder = createRecorder({ doc, config: { masking }, bufferBytes: 1_000_000 })
+      recorder.start()
+      const text = doc.getElementById("t")?.firstChild
+      if (!text) throw new Error("text node missing")
+      text.nodeValue = "card 4111"
+      await new Promise((r) => setTimeout(r, 0))
+      const json = JSON.stringify(recorder.peek())
+      recorder.stop()
+      expect(json).not.toContain("4111")
+      expect(json).toContain("**** ****")
+    },
+  )
+
+  function baselineThenIncrementalOk(events: RecorderEvent[]): void {
+    expect(events[0]?.type).toBe(EventType.Meta)
+    expect(events[1]?.type).toBe(EventType.FullSnapshot)
+  }
+
+  test("after submit (clear while paused) + resume, the buffer starts with a fresh Meta + FullSnapshot", async () => {
+    const doc = setupDOM()
+    // checkoutEveryMs: 0 — no periodic snapshot can rescue the replay.
+    const recorder = createRecorder({
+      doc,
+      config: { masking: "moderate", checkoutEveryMs: 0 },
+      bufferBytes: 1_000_000,
+    })
+    recorder.start()
+    recorder.pause() // wizard opens
+    recorder.clear() // report submitted
+    recorder.resume() // wizard closes
+    doc.getElementById("root")?.appendChild(doc.createElement("i"))
+    await new Promise((r) => setTimeout(r, 0))
+    const events = recorder.peek().filter((e) => e.type !== EventType.Custom)
+    recorder.stop()
+    baselineThenIncrementalOk(events)
+    expect(events.some((e) => e.type === EventType.IncrementalSnapshot)).toBe(true)
+  })
+
+  test("resume after a cancelled wizard re-baselines so DOM changes made while paused are replayable", () => {
+    const doc = setupDOM()
+    const recorder = createRecorder({
+      doc,
+      config: { masking: "moderate", checkoutEveryMs: 0 },
+      bufferBytes: 1_000_000,
+    })
+    recorder.start()
+    recorder.pause()
+    const added = doc.createElement("section")
+    added.id = "added-while-paused"
+    doc.getElementById("root")?.appendChild(added)
+    recorder.resume()
+    const events = recorder.peek()
+    recorder.stop()
+    const last = events[events.length - 1]
+    expect(last?.type).toBe(EventType.FullSnapshot)
+    expect(JSON.stringify(last)).toContain("added-while-paused")
+    // Pre-pause history is still there for the cancelled-wizard case.
+    expect(events.filter((e) => e.type === EventType.FullSnapshot).length).toBe(2)
+  })
+
+  test("clear() while recording leaves a playable buffer (new baseline first)", () => {
+    const doc = setupDOM()
+    const recorder = createRecorder({
+      doc,
+      config: { masking: "moderate", checkoutEveryMs: 0 },
+      bufferBytes: 1_000_000,
+    })
+    recorder.start()
+    recorder.clear()
+    const events = recorder.peek()
+    recorder.stop()
+    baselineThenIncrementalOk(events)
+  })
+  test("nodes added later inside a blockSelectors-matched element are not recorded", async () => {
+    const doc = setupDOM()
+    doc.body.innerHTML = `<div class=vault></div>`
+    const recorder = createRecorder({
+      doc,
+      config: { masking: "moderate", blockSelectors: [".vault"] },
+      bufferBytes: 1_000_000,
+    })
+    recorder.start()
+    const span = doc.createElement("span")
+    span.textContent = "vault-secret"
+    doc.querySelector(".vault")?.appendChild(span)
+    await new Promise((r) => setTimeout(r, 0))
+    const json = JSON.stringify(recorder.peek())
+    recorder.stop()
+    expect(json).not.toContain("vault-secret")
   })
 })

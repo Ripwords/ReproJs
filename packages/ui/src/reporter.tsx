@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import {
   DEFAULT_ATTACHMENT_LIMITS,
   validateAttachments,
+  newUuid,
   validateMediaSelection,
   type Attachment,
 } from "@reprojs/sdk-utils"
@@ -29,6 +30,9 @@ interface ReporterProps {
     dwellMs: number
     honeypot: string
     relatedIssue?: string
+    // One key per wizard submission, reused when the user resends after a
+    // failure, so the server can drop the duplicate if the first try landed.
+    idempotencyKey: string
   }) => Promise<ReporterSubmitResult>
   openedAt: number
   // Browsed on demand only ("Choose from gallery…"), never listed up front.
@@ -78,6 +82,7 @@ export function Reporter({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
   const hpRef = useRef<HTMLInputElement>(null)
+  const idempotencyKey = useRef<string | null>(null)
   // The post-success auto-close timer. Cleared on unmount so a widget torn
   // down (init() re-mount, close()) during the 1.5 s doesn't call a stale
   // onClose into a tree that no longer exists.
@@ -259,6 +264,7 @@ export function Reporter({
         attachments,
         dwellMs: Math.max(0, Math.round(performance.now() - openedAt)),
         honeypot: hpRef.current?.value ?? "",
+        idempotencyKey: (idempotencyKey.current ??= newUuid()),
         ...(relatedIssue ? { relatedIssue } : {}),
       })
     } catch (err) {

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Window } from "happy-dom"
 import { createMask } from "./mask"
 import { Mirror } from "./mirror"
-import { NodeType, type ElementNode, type TextNode } from "./types"
+import { NodeType, type ElementNode, type SerializedNode, type TextNode } from "./types"
 import { serializeNodeWithChildren } from "./serialize"
 
 function withDOM(html: string, fn: (doc: Document) => void): void {
@@ -169,6 +169,81 @@ describe("serializeNodeWithChildren", () => {
       }) as ElementNode
       expect(first.attributes.href).toBe("#section")
       expect(second.attributes.href).toBe("javascript:void(0)")
+    })
+  })
+  function textsOf(node: SerializedNode): string {
+    if (node.type === NodeType.Text) return node.textContent
+    if ("childNodes" in node) return (node.childNodes ?? []).map(textsOf).join("")
+    return ""
+  }
+
+  function serializeBody(doc: Document, config: Parameters<typeof createMask>[0]): ElementNode {
+    return serializeNodeWithChildren(doc.body, {
+      mirror: new Mirror(),
+      mask: createMask(config),
+    }) as ElementNode
+  }
+
+  test("strict mode masks page text but keeps whitespace layout and <style> CSS intact", () => {
+    withDOM(`<p>Jane Doe</p>\n  <style>.a{color:red}</style>`, (doc) => {
+      const out = textsOf(serializeBody(doc, { masking: "strict" }))
+      expect(out).not.toContain("Jane")
+      expect(out).toContain("**** ***")
+      expect(out).toContain("\n  ")
+      expect(out).toContain(".a{color:red}")
+    })
+  })
+
+  test("moderate mode leaves ordinary page text readable", () => {
+    withDOM(`<p>Jane Doe</p>`, (doc) => {
+      expect(textsOf(serializeBody(doc, { masking: "moderate" }))).toBe("Jane Doe")
+    })
+  })
+
+  test("a masked <textarea>'s child text node does not leak the value in the snapshot", () => {
+    withDOM(
+      `<textarea id=notes>my secret note</textarea><textarea id=free>hello</textarea>`,
+      (doc) => {
+        const json = JSON.stringify(
+          serializeBody(doc, { masking: "moderate", maskSelectors: ["#notes"] }),
+        )
+        expect(json).not.toContain("secret")
+        // An unmasked textarea is still recorded as-is.
+        expect(json).toContain("hello")
+      },
+    )
+  })
+
+  test("maskSelectors masks text of the matched element and its descendants, not siblings", () => {
+    withDOM(`<div class=pii>Jane <b>Doe</b></div><p>public</p>`, (doc) => {
+      const out = textsOf(serializeBody(doc, { masking: "moderate", maskSelectors: [".pii"] }))
+      expect(out).not.toContain("Jane")
+      expect(out).not.toContain("Doe")
+      expect(out).toContain("public")
+    })
+  })
+
+  test("data-repro-mask masks text and data-repro-block drops the subtree", () => {
+    withDOM(
+      `<div data-repro-mask><span>4111 1111</span></div><div data-repro-block><span>blocked-secret</span></div><p>public</p>`,
+      (doc) => {
+        const json = JSON.stringify(serializeBody(doc, { masking: "moderate" }))
+        expect(json).not.toContain("4111")
+        expect(json).not.toContain("blocked-secret")
+        expect(json).toContain("public")
+      },
+    )
+  })
+
+  test("a re-snapshot after 'show password' still masks the value", () => {
+    withDOM(`<input type=password id=p>`, (doc) => {
+      const input = doc.getElementById("p") as HTMLInputElement
+      input.value = "hunter2"
+      const ctx = { mirror: new Mirror(), mask: createMask({ masking: "moderate" }) }
+      serializeNodeWithChildren(doc.body, ctx) // first snapshot sees type=password
+      input.setAttribute("type", "text")
+      const json = JSON.stringify(serializeNodeWithChildren(doc.body, ctx))
+      expect(json).not.toContain("hunter2")
     })
   })
 })

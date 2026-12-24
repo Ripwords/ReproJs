@@ -81,6 +81,8 @@ export interface MountOptions {
     // Trimmed reporter-typed issue reference; absent when the field is off
     // or left empty.
     relatedIssue?: string
+    // Stable across resends of the same report; forwarded as Idempotency-Key.
+    idempotencyKey: string
   }) => Promise<ReporterSubmitResult>
   // Fired when the widget leaves the "closed" mode (launcher click, hotkey, or
   // any programmatic open). Core uses it to pause the rolling replay buffer so

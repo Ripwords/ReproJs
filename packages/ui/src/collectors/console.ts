@@ -32,6 +32,10 @@ const METHODS: ConsoleLevel[] = ["log", "info", "warn", "error", "debug"]
 export function createConsoleCollector(_initial: ConsoleConfig): ConsoleCollector {
   let buffer: RingBuffer<ConsoleEntry> | null = null
   const originals: Partial<Record<ConsoleLevel, (...args: unknown[]) => void>> = {}
+  const wrappers: Partial<Record<ConsoleLevel, (...args: unknown[]) => void>> = {}
+  // Bumped on every start/stop. A wrapper that stop() had to leave installed
+  // (someone patched console after us) sees a stale number and only forwards.
+  let generation = 0
   let errorListener: ((e: ErrorEvent) => void) | null = null
   let rejectionListener: ((e: PromiseRejectionEvent) => void) | null = null
   let running = false
@@ -42,11 +46,13 @@ export function createConsoleCollector(_initial: ConsoleConfig): ConsoleCollecto
       const maxArg = config.maxArgBytes ?? 1024
       const redactors = config.stringRedactors ?? []
       buffer = new RingBuffer<ConsoleEntry>(config.maxEntries ?? 100)
+      const gen = ++generation
       for (const level of METHODS) {
         // Store the original unbound reference to restore it exactly
         originals[level] = console[level]
         const orig = console[level].bind(console)
-        console[level] = (...args: unknown[]) => {
+        const wrapper = (...args: unknown[]) => {
+          if (gen !== generation) return orig(...args)
           try {
             const serialized = args.map((a) => serializeArg(a, maxArg, redactors))
             const entry: ConsoleEntry = {
@@ -63,6 +69,8 @@ export function createConsoleCollector(_initial: ConsoleConfig): ConsoleCollecto
           }
           orig(...args)
         }
+        wrappers[level] = wrapper
+        console[level] = wrapper
       }
 
       // Uncaught exceptions and unhandled promise rejections don't flow through
@@ -124,11 +132,17 @@ export function createConsoleCollector(_initial: ConsoleConfig): ConsoleCollecto
     },
     stop() {
       if (!running) return
+      generation++
       for (const level of METHODS) {
         const o = originals[level]
-        if (o) console[level] = o
+        // Only unwrap if we're still the outermost wrapper. If something else
+        // (Sentry, an APM agent) patched console after us, restoring our saved
+        // original would silently rip their patch out too; our wrapper stays
+        // in their chain as a plain pass-through instead.
+        if (o && console[level] === wrappers[level]) console[level] = o
+        delete originals[level]
+        delete wrappers[level]
       }
-      for (const key of Object.keys(originals) as ConsoleLevel[]) delete originals[key]
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         if (errorListener) window.removeEventListener("error", errorListener)
         if (rejectionListener) window.removeEventListener("unhandledrejection", rejectionListener)

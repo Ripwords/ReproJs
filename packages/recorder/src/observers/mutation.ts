@@ -1,4 +1,4 @@
-import type { Mask } from "../mask"
+import { recordableText, type Mask } from "../mask"
 import type { Mirror } from "../mirror"
 import { serializeNodeWithChildren } from "../serialize"
 import {
@@ -20,15 +20,6 @@ export interface MutationObserverOptions {
   mask: Mask
   emit(ev: IncrementalSnapshotEvent): void
   now: () => number
-}
-
-function hasMaskedAncestor(el: Element | null): boolean {
-  let cur: Element | null = el
-  while (cur) {
-    if (cur.hasAttribute?.("data-feedback-mask")) return true
-    cur = cur.parentElement
-  }
-  return false
 }
 
 function isAncestor(ancestor: Node, candidate: Node): boolean {
@@ -184,18 +175,7 @@ export function createMutationObserver(opts: MutationObserverOptions): MutationO
     for (const [target, rawValue] of textUpdates) {
       const id = opts.mirror.getId(target)
       if (id === undefined) continue
-      let value = rawValue
-      const parent = target.parentElement
-      if (parent && opts.mask.shouldBlock(parent)) {
-        value = ""
-      } else if (parent) {
-        const tag = parent.tagName
-        const shouldMask =
-          tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
-            ? opts.mask.shouldMaskInput(parent as HTMLInputElement)
-            : hasMaskedAncestor(parent)
-        if (shouldMask) value = opts.mask.maskValue(value)
-      }
+      const value = recordableText(target, rawValue, opts.mask)
       texts.push({ id, value })
     }
 

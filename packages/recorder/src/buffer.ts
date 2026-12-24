@@ -12,6 +12,8 @@ export interface BufferOptions {
 interface Entry {
   event: RecorderEvent
   bytes: number
+  /** Timestamp on the recording clock (wall clock minus time paused before it). */
+  recordedAt: number
 }
 
 /**
@@ -45,7 +47,11 @@ export class EventBuffer {
 
   push(event: RecorderEvent): void {
     const bytes = estimateBytes(event)
-    this.entries.push({ event, bytes })
+    // Stamp with the pause total as of *this* push: pauses that happen later
+    // shift the cutoff and this entry equally, pauses that happened earlier
+    // are already excluded. Using one global offset for every entry made the
+    // window grow by all time ever paused.
+    this.entries.push({ event, bytes, recordedAt: event.timestamp - this.accumulatedPauseMs })
     this.totalBytes += bytes
     this.evictOldTimestamps()
     this.evictToFitSize()
@@ -63,13 +69,12 @@ export class EventBuffer {
   }
 
   private evictOldTimestamps(): void {
-    // Subtract paused time so the window measures *recording* age, not
-    // wall-clock age. Without this, a long pause+resume would evict every
-    // pre-pause event on the next push.
-    const cutoff = this.now() - this.accumulatedPauseMs - this.windowMs
+    // The window measures *recording* age, not wall-clock age: a long
+    // pause+resume must not evict every pre-pause event on the next push.
+    const cutoff = (this.pausedAt ?? this.now()) - this.accumulatedPauseMs - this.windowMs
     while (this.entries.length > 0) {
       const first = this.entries[0]
-      if (!first || first.event.timestamp >= cutoff) return
+      if (!first || first.recordedAt >= cutoff) return
       this.totalBytes -= first.bytes
       this.entries.shift()
     }

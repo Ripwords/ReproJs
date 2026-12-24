@@ -1,4 +1,4 @@
-import type { Mask } from "./mask"
+import { recordableText, type Mask } from "./mask"
 import type { Mirror } from "./mirror"
 import {
   NodeType,
@@ -183,23 +183,11 @@ function serializeElement(el: Element, ctx: SerializeContext): ElementNode {
 
 function serializeText(text: Text, ctx: SerializeContext): TextNode {
   const id = ctx.mirror.getOrCreateId(text)
-  const parent = text.parentElement
-  const isStyleTag = parent?.tagName === "STYLE"
-  let value = text.nodeValue ?? ""
-  if (parent && ctx.mask.shouldBlock(parent)) return { type: NodeType.Text, id, textContent: "" }
-  if (parent && hasMaskedAncestor(parent)) {
-    value = ctx.mask.maskValue(value)
+  const out: TextNode = {
+    type: NodeType.Text,
+    id,
+    textContent: recordableText(text, text.nodeValue ?? "", ctx.mask),
   }
-  const out: TextNode = { type: NodeType.Text, id, textContent: value }
-  if (isStyleTag) out.isStyle = true
+  if (text.parentElement?.tagName === "STYLE") out.isStyle = true
   return out
-}
-
-function hasMaskedAncestor(el: Element | null): boolean {
-  let cur: Element | null = el
-  while (cur) {
-    if (cur.hasAttribute?.("data-feedback-mask")) return true
-    cur = cur.parentElement
-  }
-  return false
 }

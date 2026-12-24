@@ -86,4 +86,21 @@ describe("serializeArg", () => {
     expect(out).toContain("REDACTED")
     expect(out).not.toContain("eyJhbGci")
   })
+  test("an object longer than maxBytes is cut with the truncation marker without reading all of it", () => {
+    let reads = 0
+    const wide: Record<string, unknown> = {}
+    for (let i = 0; i < 90; i++) {
+      Object.defineProperty(wide, `key${i}`, {
+        enumerable: true,
+        get() {
+          reads++
+          return "v".repeat(50)
+        },
+      })
+    }
+    const out = serializeArg(wide, 200, [])
+    expect(out.startsWith('{"key0":"vvv')).toBe(true)
+    expect(out).toContain("[truncated")
+    expect(reads).toBeLessThan(10)
+  })
 })

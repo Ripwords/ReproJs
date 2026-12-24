@@ -1,4 +1,4 @@
-import type { RecorderEvent } from "./types"
+import { EventType, type RecorderEvent } from "./types"
 
 export interface GzipOptions {
   /** Max post-gzip byte cap; truncate + retry if exceeded. */
@@ -16,9 +16,9 @@ export interface GzipResult {
 }
 
 /**
- * JSON.stringify → gzip. If over maxBytes, drop oldest ~10% of events and
- * retry, up to maxRetries. Returns { bytes: null, truncated: true } if we
- * can't fit (caller should skip the replay attachment in that case).
+ * JSON.stringify → gzip. If over maxBytes, trim (see `trimOnce`) and retry,
+ * up to maxRetries. Returns { bytes: null, truncated: true } if we can't fit
+ * (caller should skip the replay attachment in that case).
  */
 export async function gzipEvents(events: RecorderEvent[], opts: GzipOptions): Promise<GzipResult> {
   const maxRetries = opts.maxRetries ?? 3
@@ -60,10 +60,10 @@ export async function gzipEvents(events: RecorderEvent[], opts: GzipOptions): Pr
         droppedEvents: droppedTotal,
       }
     }
-    if (current.length <= 1) break
-    const dropN = Math.max(1, Math.floor(current.length * 0.1))
-    current = current.slice(dropN)
-    droppedTotal += dropN
+    const trimmed = trimOnce(current)
+    if (!trimmed) break
+    droppedTotal += current.length - trimmed.length
+    current = trimmed
     attempts++
   }
   // One final check after the last truncation — caller gave us maxRetries
@@ -88,6 +88,36 @@ export async function gzipEvents(events: RecorderEvent[], opts: GzipOptions): Pr
     truncated: true,
     droppedEvents: droppedTotal,
   }
+}
+
+/** Index where the first baseline (Meta + FullSnapshot, or a bare FullSnapshot) at or after `from` starts. */
+function baselineStart(events: RecorderEvent[], from: number): number {
+  for (let i = from; i < events.length; i++) {
+    if (events[i]?.type !== EventType.FullSnapshot) continue
+    const start = i > 0 && events[i - 1]?.type === EventType.Meta ? i - 1 : i
+    if (start >= from) return start
+  }
+  return -1
+}
+
+/**
+ * One truncation step that keeps the result playable. A replay can only start
+ * at a full snapshot, so we never cut inside a segment:
+ *   - a later snapshot exists → drop everything before it;
+ *   - only the leading snapshot is left → keep it and drop the newest ~10% of
+ *     the events after it (dropping older ones would leave mutations pointing
+ *     at nodes the player never saw);
+ *   - no snapshot at all → nothing to protect, drop the oldest ~10%.
+ * Returns null when nothing more can be dropped.
+ */
+function trimOnce(events: RecorderEvent[]): RecorderEvent[] | null {
+  const later = baselineStart(events, 1)
+  if (later > 0) return events.slice(later)
+  const head = baselineStart(events, 0) === 0 ? (events[0]?.type === EventType.Meta ? 2 : 1) : 0
+  const rest = events.length - head
+  if (rest <= 0 || events.length <= 1) return null
+  const dropN = Math.max(1, Math.floor(rest * 0.1))
+  return head > 0 ? events.slice(0, events.length - dropN) : events.slice(dropN)
 }
 
 let warnedNoCompression = false

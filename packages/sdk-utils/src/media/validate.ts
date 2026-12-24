@@ -17,5 +17,11 @@ export function validateMediaSelection(
       errors.push(`${item.kind} exceeds ${formatBytes(cap)} limit`)
     }
   }
+  const total = items.reduce((sum, item) => sum + item.sizeBytes, 0)
+  if (limits.totalMaxBytes !== undefined && total > limits.totalMaxBytes) {
+    errors.push(
+      `Selected media is ${formatBytes(total)} in total; the limit is ${formatBytes(limits.totalMaxBytes)}. Remove or trim an item.`,
+    )
+  }
   return { ok: errors.length === 0, errors }
 }

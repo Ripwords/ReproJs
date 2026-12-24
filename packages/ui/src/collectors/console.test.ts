@@ -142,4 +142,85 @@ describe("console collector", () => {
     const matching = snap.filter((e) => e.level === "error" && e.args[0]?.includes("post-stop"))
     expect(matching.length).toBe(1)
   })
+  test("stop leaves console alone when another library patched it after us, and we become a pass-through", () => {
+    const orig = console.log
+    const seen: unknown[][] = []
+    console.log = (...args: unknown[]) => {
+      seen.push(args)
+    }
+    try {
+      const c = createConsoleCollector({})
+      c.start({})
+      const ours = console.log
+      // Sentry-style: wraps whatever console.log is current — ours.
+      const theirs = (...args: unknown[]) => ours(...args)
+      console.log = theirs
+      c.stop()
+      // Restoring our saved original would have ripped their patch out.
+      expect(console.log).toBe(theirs)
+      // Other levels, which nobody else touched, are restored.
+      expect(console.warn).not.toBe(ours)
+
+      // After stop, the wrapper left in the chain must not inspect arguments.
+      let reads = 0
+      const arg = {
+        get v() {
+          reads++
+          return 1
+        },
+      }
+      console.log(arg)
+      expect(reads).toBe(0)
+      expect(seen).toEqual([[arg]])
+
+      // Restarting the same collector records each call once.
+      c.start({})
+      created.push(c)
+      console.log("once")
+      expect(c.peek().map((e) => e.args)).toEqual([['"once"']])
+    } finally {
+      console.log = orig
+    }
+  })
+
+  test("logging a huge object reads a bounded part of it and still records the call", () => {
+    const orig = console.log
+    console.log = () => {}
+    try {
+      const c = createConsoleCollector({})
+      created.push(c)
+      c.start({})
+      let reads = 0
+      const rows = Array.from({ length: 100_000 }, (_, i) => ({
+        get id() {
+          reads++
+          return i
+        },
+      }))
+      console.log("state", { rows })
+      const entry = c.peek()[0]
+      expect(reads).toBeLessThan(500)
+      expect(entry?.args[0]).toBe('"state"')
+      expect(entry?.args[1]).toContain('{"rows":[{"id":0}')
+      // The cut is visible to whoever reads the log.
+      expect(entry?.args[1]).toContain('"99900 more"')
+    } finally {
+      console.log = orig
+    }
+  })
+
+  test("logging a DOM element or window records a label instead of walking it", () => {
+    const orig = console.log
+    console.log = () => {}
+    try {
+      const c = createConsoleCollector({})
+      created.push(c)
+      c.start({})
+      const el = document.createElement("div")
+      console.log(el, window)
+      expect(c.peek()[0]?.args).toEqual(["[HTMLDivElement]", "[Window]"])
+    } finally {
+      console.log = orig
+    }
+  })
 })

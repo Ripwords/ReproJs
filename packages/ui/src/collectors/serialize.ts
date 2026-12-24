@@ -12,5 +12,8 @@ import { safeStringify, scrubString } from "@reprojs/sdk-utils"
 export { DEFAULT_STRING_REDACTORS, scrubString } from "@reprojs/sdk-utils"
 
 export function serializeArg(v: unknown, maxBytes: number, redactors: readonly RegExp[]): string {
-  return scrubString(truncate(safeStringify(v), maxBytes), redactors)
+  // Bound the serializer itself (not just its output): this runs inside the
+  // host's console call. `maxBytes + 1` chars is always enough for truncate()
+  // to see an over-limit value and add its marker.
+  return scrubString(truncate(safeStringify(v, maxBytes + 1), maxBytes), redactors)
 }

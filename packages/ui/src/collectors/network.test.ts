@@ -1,5 +1,5 @@
 // packages/ui/src/collectors/network.test.ts
-import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createNetworkCollector } from "./network"
 
 beforeAll(async () => {
@@ -282,5 +282,158 @@ describe("network collector — fetch", () => {
     const entry = c.snapshot()[0]
     expect(entry?.requestHeaders?.["x-trace-id"]).toBe("abc")
     globalThis.fetch = originalFetch
+  })
+})
+
+const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123_def"
+
+describe("network collector — secret scrubbing of opted-in bodies", () => {
+  const created: Array<ReturnType<typeof createNetworkCollector>> = []
+  afterEach(() => {
+    for (const c of created.splice(0)) c.stop()
+  })
+
+  test("fetch response bodies go through the secret scrubbers", async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => new Response(`{"access":"${JWT}","user":"jane"}`)
+    try {
+      const c = createNetworkCollector({})
+      created.push(c)
+      c.start({ responseBody: true })
+      await fetch("http://example.com/login")
+      await settle()
+      const entry = c.peek()[0]
+      expect(entry?.responseBody).not.toContain("eyJhbGci")
+      expect(entry?.responseBody).toContain("REDACTED")
+      expect(entry?.responseBody).toContain("jane")
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test("custom stringRedactors apply to fetch response bodies too", async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => new Response("ssn=123-45-6789")
+    try {
+      const c = createNetworkCollector({})
+      created.push(c)
+      c.start({ responseBody: true, stringRedactors: [/\d{3}-\d{2}-\d{4}/g] })
+      await fetch("http://example.com/x")
+      await settle()
+      expect(c.peek()[0]?.responseBody).toBe("ssn=REDACTED")
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})
+
+// A minimal XHR whose send() completes immediately with a canned response —
+// the collector only patches prototype.open/send and listens for `loadend`.
+// (Hand-rolled listeners: other test files swap the global Event class for
+// happy-dom's, which the native EventTarget then refuses to dispatch.)
+class FakeXHR {
+  static nextResponse: unknown = ""
+  status = 200
+  response: unknown = ""
+  private listeners: Array<() => void> = []
+  addEventListener(type: string, cb: () => void): void {
+    if (type === "loadend") this.listeners.push(cb)
+  }
+  open(_method: string, _url: string): void {}
+  send(_body?: unknown): void {
+    this.response = FakeXHR.nextResponse
+    for (const cb of this.listeners) cb()
+  }
+}
+
+function xhr(method: string, url: string, body?: string): void {
+  const x = new XMLHttpRequest()
+  x.open(method, url)
+  x.send(body)
+}
+
+describe("network collector — XHR", () => {
+  const g = globalThis as unknown as { XMLHttpRequest: unknown }
+  let savedXHR: unknown
+  const created: Array<ReturnType<typeof createNetworkCollector>> = []
+  const pristineOpen = FakeXHR.prototype.open
+  const pristineSend = FakeXHR.prototype.send
+  beforeEach(() => {
+    savedXHR = g.XMLHttpRequest
+    g.XMLHttpRequest = FakeXHR
+  })
+  afterEach(() => {
+    for (const c of created.splice(0)) c.stop()
+    FakeXHR.prototype.open = pristineOpen
+    FakeXHR.prototype.send = pristineSend
+    g.XMLHttpRequest = savedXHR
+  })
+
+  test("request and response bodies go through the secret scrubbers", () => {
+    FakeXHR.nextResponse = `{"token":"${JWT}","ok":true}`
+    const c = createNetworkCollector({})
+    created.push(c)
+    c.start({ requestBody: true, responseBody: true })
+    xhr("POST", "http://example.com/api", `{"auth":"Bearer abc.def.ghi","note":"hi"}`)
+    const entry = c.peek()[0]
+    expect(entry?.initiator).toBe("xhr")
+    expect(entry?.requestBody).not.toContain("abc.def.ghi")
+    expect(entry?.requestBody).toContain("note")
+    expect(entry?.responseBody).not.toContain("eyJhbGci")
+    expect(entry?.responseBody).toContain('"ok":true')
+  })
+
+  test("bodies stay uncaptured unless opted in", () => {
+    FakeXHR.nextResponse = "resp"
+    const c = createNetworkCollector({})
+    created.push(c)
+    c.start({})
+    xhr("POST", "/relative?token=abc", "req")
+    const entry = c.peek()[0]
+    expect(entry?.requestBody).toBeUndefined()
+    expect(entry?.responseBody).toBeUndefined()
+    // Relative XHR URLs are the common case; their secrets must be redacted.
+    expect(entry?.url).toBe("/relative?token=REDACTED")
+  })
+
+  test("stop restores pristine open/send when nothing patched after us", () => {
+    const c = createNetworkCollector({})
+    c.start({})
+    expect(FakeXHR.prototype.send).not.toBe(pristineSend)
+    c.stop()
+    expect(FakeXHR.prototype.open).toBe(pristineOpen)
+    expect(FakeXHR.prototype.send).toBe(pristineSend)
+  })
+
+  test("stop leaves XHR alone when another library patched it after us, and we become a pass-through", () => {
+    const c = createNetworkCollector({})
+    c.start({})
+    // Sentry / an APM agent wraps whatever is current — ours.
+    const oursSend = FakeXHR.prototype.send
+    let theirCalls = 0
+    const theirs = function (this: FakeXHR, body?: unknown) {
+      theirCalls++
+      return oursSend.call(this, body)
+    }
+    FakeXHR.prototype.send = theirs
+    c.stop()
+    // Restoring our pre-Repro original would have ripped their patch out.
+    expect(FakeXHR.prototype.send).toBe(theirs)
+    // The host's requests still complete through the whole chain…
+    let loaded = false
+    const x = new XMLHttpRequest()
+    x.addEventListener("loadend", () => {
+      loaded = true
+    })
+    x.open("GET", "/x")
+    x.send()
+    expect(theirCalls).toBe(1)
+    expect(loaded).toBe(true)
+    // …and a restart of the same collector records each request once, not
+    // once per stale wrapper still in the chain.
+    c.start({})
+    created.push(c)
+    xhr("GET", "/y")
+    expect(c.peek().length).toBe(1)
   })
 })

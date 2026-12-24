@@ -185,3 +185,104 @@ test("postReport maps an aborted (timed-out) upload to a human message", async (
     globalThis.fetch = original
   }
 })
+
+function sentKey(call: FakeRequest | undefined): string | null {
+  return new Headers(call?.init?.headers).get("idempotency-key")
+}
+
+test("postReport sends the caller's Idempotency-Key, so a resend of the same report is deduplicated", async () => {
+  const fake = installFakeFetch({ status: 503, body: { statusMessage: "try later" } })
+  try {
+    const input = { title: "t", description: "", context: fakeContext, idempotencyKey: "key-123" }
+    await postReport(fakeConfig, input) // first try fails
+    await postReport(fakeConfig, input) // manual resend
+    expect(fake.calls.map(sentKey)).toEqual(["key-123", "key-123"])
+  } finally {
+    fake.restore()
+  }
+})
+
+test("postReport generates a key when the caller gives none, different per report", async () => {
+  const fake = installFakeFetch({ status: 201, body: { id: "r1" } })
+  try {
+    await postReport(fakeConfig, { title: "a", description: "", context: fakeContext })
+    await postReport(fakeConfig, { title: "b", description: "", context: fakeContext })
+    const [k1, k2] = fake.calls.map(sentKey)
+    expect(k1).toBeTruthy()
+    expect(k2).toBeTruthy()
+    expect(k1).not.toBe(k2)
+  } finally {
+    fake.restore()
+  }
+})
+
+test("postReport generates a key even without crypto.randomUUID (insecure http pages)", async () => {
+  const fake = installFakeFetch({ status: 201, body: { id: "r1" } })
+  const c = globalThis.crypto as { randomUUID?: unknown }
+  const saved = c.randomUUID
+  c.randomUUID = undefined
+  try {
+    const result = await postReport(fakeConfig, {
+      title: "a",
+      description: "",
+      context: fakeContext,
+    })
+    expect(result.ok).toBe(true)
+    expect(sentKey(fake.calls[0])?.length).toBeGreaterThan(8)
+  } finally {
+    c.randomUUID = saved
+    fake.restore()
+  }
+})
+
+test("a dashboard whose CORS preflight rejects the header still receives the report (retry without it)", async () => {
+  // Older self-hosted dashboards only allow Content-Type in the preflight;
+  // the browser then fails the request with a TypeError before sending it.
+  const calls: FakeRequest[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init })
+    if (new Headers(init?.headers).has("idempotency-key")) throw new TypeError("Failed to fetch")
+    return new Response(JSON.stringify({ id: "r1" }), { status: 201 })
+  }) as typeof fetch
+  const oldDashboard = { ...fakeConfig, endpoint: "https://old-dashboard.example" }
+  try {
+    const first = await postReport(oldDashboard, {
+      title: "a",
+      description: "",
+      context: fakeContext,
+    })
+    expect(first.ok).toBe(true)
+    expect(calls.map(sentKey).map(Boolean)).toEqual([true, false])
+    // Remembered for this endpoint: later reports skip the doomed attempt.
+    await postReport(oldDashboard, { title: "b", description: "", context: fakeContext })
+    expect(calls.length).toBe(3)
+    expect(sentKey(calls[2])).toBeNull()
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("when the network is really down, the failure is reported and the key is kept for the next try", async () => {
+  const calls: FakeRequest[] = []
+  const original = globalThis.fetch
+  let online = false
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init })
+    if (!online) throw new TypeError("Failed to fetch")
+    return new Response(JSON.stringify({ id: "r1" }), { status: 201 })
+  }) as typeof fetch
+  const cfg = { ...fakeConfig, endpoint: "https://flaky.example" }
+  const input = { title: "a", description: "", context: fakeContext, idempotencyKey: "k-offline" }
+  try {
+    const failed = await postReport(cfg, input)
+    expect(failed).toEqual({ ok: false, status: 0, message: "Failed to fetch" })
+    online = true
+    const ok = await postReport(cfg, input)
+    expect(ok.ok).toBe(true)
+    // Offline must not be mistaken for "header unsupported".
+    expect(sentKey(calls[calls.length - 1])).toBe("k-offline")
+  } finally {
+    globalThis.fetch = original
+  }
+})

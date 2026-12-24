@@ -122,7 +122,12 @@ function headersToObject(h: Headers | Record<string, string> | undefined): Recor
 // cap is skipped, and anything else is read chunk by chunk until the cap is
 // crossed, at which point the reader is cancelled so the clone's tee stops
 // buffering.
-async function readResponseBody(res: Response, entry: NetworkEntry, maxBytes: number) {
+async function readResponseBody(
+  res: Response,
+  entry: NetworkEntry,
+  maxBytes: number,
+  scrub: (s: string) => string,
+) {
   try {
     const contentType = res.headers.get("content-type") ?? ""
     if (contentType.trim().toLowerCase().startsWith("text/event-stream")) return
@@ -135,7 +140,7 @@ async function readResponseBody(res: Response, entry: NetworkEntry, maxBytes: nu
     const body = res.clone().body
     if (!body) {
       if (entry.size === null) entry.size = 0
-      entry.responseBody = redactBody("", { maxBytes }) ?? undefined
+      entry.responseBody = ""
       return
     }
     const reader = body.getReader()
@@ -158,7 +163,7 @@ async function readResponseBody(res: Response, entry: NetworkEntry, maxBytes: nu
       if (!complete) void reader.cancel().catch(() => {})
     }
     if (complete && entry.size === null) entry.size = text.length
-    entry.responseBody = redactBody(text, { maxBytes }) ?? undefined
+    entry.responseBody = scrub(redactBody(text, { maxBytes }) ?? "")
   } catch {
     // Body unreadable (opaque, already consumed, aborted) — keep the entry
     // without it rather than failing the fetch.
@@ -172,14 +177,25 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
   let wrappedFetch: typeof globalThis.fetch | null = null
   let originalXHROpen: XMLHttpRequest["open"] | null = null
   let originalXHRSend: XMLHttpRequest["send"] | null = null
+  let wrappedXHROpen: XMLHttpRequest["open"] | null = null
+  let wrappedXHRSend: XMLHttpRequest["send"] | null = null
   let running = false
   let cfg: NetworkConfig = {}
+  // Bumped on every start/stop. A wrapper that stop() had to leave installed
+  // (someone patched fetch/XHR after us) sees a stale number and only forwards.
+  let generation = 0
+  // Same JWT/PAT/AWS/Slack/Bearer scrubbing for every captured body.
+  const stringScrub = (s: string) => scrubString(s, cfg.stringRedactors ?? DEFAULT_STRING_REDACTORS)
+  const captureBody = (body: string) =>
+    stringScrub(redactBody(body, { maxBytes: cfg.maxBodyBytes ?? 16_384 }) ?? "")
 
   function wrapFetch() {
     const orig = globalThis.fetch
     originalFetch = orig
     const maxBody = cfg.maxBodyBytes ?? 16_384
+    const gen = generation
     const wrapper = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (gen !== generation) return orig(input, init)
       const method = init?.method ?? (input instanceof Request ? input.method : "GET")
       const rawUrl =
         input instanceof Request ? input.url : typeof input === "string" ? input : input.toString()
@@ -194,10 +210,8 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
       // For string bodies, capture the body itself only when opted in.
       let requestBody: string | undefined
       const body = init?.body
-      const stringScrub = (s: string) =>
-        scrubString(s, cfg.stringRedactors ?? DEFAULT_STRING_REDACTORS)
       if (cfg.requestBody && typeof body === "string") {
-        requestBody = stringScrub(redactBody(body, { maxBytes: maxBody }) ?? "") || undefined
+        requestBody = captureBody(body) || undefined
       } else if (body !== undefined && body !== null && typeof body !== "string") {
         requestBody = describeBody(body, Boolean(cfg.requestBody), stringScrub, maxBody)
       }
@@ -260,7 +274,7 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
           // Awaiting the body here would hold the host's `await fetch()`
           // until the stream closes — a streaming/SSE response never does,
           // so the host would hang.
-          void readResponseBody(res, entry, maxBody)
+          void readResponseBody(res, entry, maxBody, stringScrub)
         }
         return res
       } catch (err) {
@@ -298,13 +312,17 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
       __ftId?: string
       __ftTs?: number
     }
+    const gen = generation
     proto.open = function (this: Patched, method: string, url: string, ...rest: unknown[]) {
-      this.__ftMethod = method
-      this.__ftUrl = cfg.redactQueryParams === false ? url : redactUrl(url)
-      this.__ftId = uid()
+      if (gen === generation) {
+        this.__ftMethod = method
+        this.__ftUrl = cfg.redactQueryParams === false ? url : redactUrl(url)
+        this.__ftId = uid()
+      }
       return origOpen.call(this as XMLHttpRequest, method, url, ...(rest as [boolean?]))
     }
     proto.send = function (this: Patched, body?: Document | XMLHttpRequestBodyInit | null) {
+      if (gen !== generation) return origSend.call(this as XMLHttpRequest, body)
       this.__ftStart = performance.now()
       this.__ftTs = Date.now()
       this.addEventListener("loadend", () => {
@@ -318,19 +336,18 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
           durationMs,
           size: typeof this.response === "string" ? this.response.length : null,
           initiator: "xhr",
-          requestBody:
-            cfg.requestBody && typeof body === "string"
-              ? (redactBody(body, { maxBytes: cfg.maxBodyBytes ?? 16_384 }) ?? undefined)
-              : undefined,
+          requestBody: cfg.requestBody && typeof body === "string" ? captureBody(body) : undefined,
           responseBody:
             cfg.responseBody && typeof this.response === "string"
-              ? (redactBody(this.response, { maxBytes: cfg.maxBodyBytes ?? 16_384 }) ?? undefined)
+              ? captureBody(this.response)
               : undefined,
           error: this.status === 0 ? "network error" : undefined,
         })
       })
       return origSend.call(this as XMLHttpRequest, body as BodyInit | null | undefined)
     }
+    wrappedXHROpen = proto.open
+    wrappedXHRSend = proto.send
   }
 
   return {
@@ -339,6 +356,7 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
       if (config.enabled === false) return
       cfg = config
       buffer = new RingBuffer<NetworkEntry>(config.maxEntries ?? 50)
+      generation++
       if (typeof globalThis.fetch === "function") wrapFetch()
       if (typeof XMLHttpRequest !== "undefined") wrapXHR()
       running = true
@@ -354,12 +372,19 @@ export function createNetworkCollector(_initial: NetworkConfig): NetworkCollecto
     },
     stop() {
       if (!running) return
+      generation++
       // Only unwrap if we're still the outermost wrapper. If something else
-      // (Sentry, an APM agent) patched fetch after us, restoring our
-      // pre-Repro original would silently rip their patch out too.
+      // (Sentry, an APM agent) patched fetch/XHR after us, restoring our
+      // pre-Repro original would silently rip their patch out too; our
+      // wrapper stays in their chain as a plain pass-through instead.
       if (originalFetch && globalThis.fetch === wrappedFetch) globalThis.fetch = originalFetch
-      if (originalXHROpen) XMLHttpRequest.prototype.open = originalXHROpen
-      if (originalXHRSend) XMLHttpRequest.prototype.send = originalXHRSend
+      if (typeof XMLHttpRequest !== "undefined") {
+        const proto = XMLHttpRequest.prototype
+        if (originalXHROpen && proto.open === wrappedXHROpen) proto.open = originalXHROpen
+        if (originalXHRSend && proto.send === wrappedXHRSend) proto.send = originalXHRSend
+      }
+      wrappedXHROpen = null
+      wrappedXHRSend = null
       originalFetch = null
       wrappedFetch = null
       originalXHROpen = null

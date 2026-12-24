@@ -185,4 +185,53 @@ describe("EventBuffer", () => {
     // Pre-event ts is −24_000 → outside window → evicted
     expect(buf.peek().map((e) => e.timestamp)).toEqual([11_000])
   })
+  test("time paused does not widen the window for events recorded after the pause", () => {
+    // Regression: the total paused time was subtracted from the cutoff for
+    // every event forever, so after a 5 min wizard session the "30 s" buffer
+    // silently became a 5.5 min buffer.
+    let now = 0
+    const buf = new EventBuffer({ windowMs: 30_000, maxBytes: 1_000_000, now: () => now })
+    buf.push(metaEvent(now, 10))
+    buf.pause()
+    now += 300_000
+    buf.resume()
+    for (let i = 0; i < 20; i++) {
+      now += 10_000
+      buf.push(metaEvent(now, 10))
+    }
+    const kept = buf.peek().map((e) => e.timestamp)
+    const newest = kept[kept.length - 1] ?? 0
+    expect(newest - (kept[0] ?? 0)).toBeLessThanOrEqual(30_000)
+    expect(kept.length).toBe(4)
+  })
+
+  test("pre-pause events age out by recorded time once recording continues", () => {
+    let now = 100_000
+    const buf = new EventBuffer({ windowMs: 30_000, maxBytes: 1_000_000, now: () => now })
+    buf.push(metaEvent(now - 20_000, 10)) // 20 s of recorded age at pause
+    buf.pause()
+    now += 60_000
+    buf.resume()
+    now += 5_000
+    buf.push(metaEvent(now, 10)) // recorded age 25 s — kept
+    expect(buf.size()).toBe(2)
+    now += 10_000
+    buf.push(metaEvent(now, 10)) // recorded age 35 s — evicted
+    expect(buf.peek().map((e) => e.timestamp)).toEqual([165_000, 175_000])
+  })
+
+  test("two separate pauses are both excluded for an event recorded before either", () => {
+    let now = 100_000
+    const buf = new EventBuffer({ windowMs: 30_000, maxBytes: 1_000_000, now: () => now })
+    buf.push(metaEvent(now, 10))
+    for (let i = 0; i < 2; i++) {
+      buf.pause()
+      now += 60_000
+      buf.resume()
+      now += 10_000
+      buf.push(metaEvent(now, 10))
+    }
+    // First event: 20 s of recorded age — still inside the window.
+    expect(buf.peek()[0]?.timestamp).toBe(100_000)
+  })
 })

@@ -12,7 +12,7 @@ import {
   type BreadcrumbLevel,
 } from "@reprojs/ui"
 import { resolveConfig, type InitOptions, type ResolvedConfig } from "./config"
-import { gatherContext } from "./context"
+import { gatherContext, sanitizeReporter } from "./context"
 import { attachHotkey } from "./hotkey"
 import { postReport } from "./intake-client"
 import { capture as captureScreenshot } from "./screenshot"
@@ -126,6 +126,7 @@ function mountWidget(cfg: ResolvedConfig): void {
       dwellMs,
       honeypot,
       relatedIssue,
+      idempotencyKey,
     }) => {
       if (!_config || !_collectors) return { ok: false, message: "Not initialized" }
       const snap = _collectors.snapshotAll()
@@ -166,6 +167,7 @@ function mountWidget(cfg: ResolvedConfig): void {
         dwellMs,
         honeypot,
         relatedIssue,
+        idempotencyKey,
       })
       if (result.ok) {
         _collectors.clearBuffers()
@@ -201,7 +203,7 @@ export function close(): void {
 }
 
 export function identify(reporter: ReporterIdentity | null): void {
-  _reporter = reporter
+  _reporter = sanitizeReporter(reporter)
 }
 
 export function log(

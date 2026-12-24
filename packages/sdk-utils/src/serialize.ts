@@ -27,6 +27,19 @@ export function scrubString(s: string, patterns: readonly RegExp[]): string {
   return out
 }
 
+// Bounds for one serialized value. The serializer runs synchronously inside
+// the host app's console call, so its cost must not grow with the size of the
+// object graph (a logged store, React fiber or DOM node can reach megabytes).
+const MAX_DEPTH = 8
+const MAX_KEYS = 100
+const DEFAULT_MAX_CHARS = 10_000
+
+interface Budget {
+  /** Output characters still allowed; the walk stops once this runs out. */
+  left: number
+  seen: WeakSet<object>
+}
+
 /**
  * Serialize an arbitrary console argument to a string.
  *
@@ -37,16 +50,22 @@ export function scrubString(s: string, patterns: readonly RegExp[]): string {
  * `undefined` for `undefined`, functions, and symbols; those become `null`
  * once the logs payload is JSON-serialized for the wire, the server answers
  * 400 "Invalid logs payload", and the whole report is lost.
+ *
+ * It is also bounded: values within the limits come out exactly as
+ * `JSON.stringify` would print them; beyond `maxChars` of output (or
+ * MAX_DEPTH levels / MAX_KEYS entries per container) the rest of the graph is
+ * not read at all. The result may run slightly past `maxChars` — callers
+ * apply their own final truncation.
  */
-export function safeStringify(v: unknown): string {
+export function safeStringify(v: unknown, maxChars: number = DEFAULT_MAX_CHARS): string {
   try {
-    return stringifyInner(v)
+    return stringifyInner(v, maxChars)
   } catch {
     return "[Unserializable]"
   }
 }
 
-function stringifyInner(v: unknown): string {
+function stringifyInner(v: unknown, maxChars: number): string {
   // The values JSON.stringify silently drops. These are the ones that caused
   // the outage, so they are handled first and explicitly.
   if (v === undefined) return "undefined"
@@ -58,7 +77,8 @@ function stringifyInner(v: unknown): string {
     if (!Number.isFinite(v)) return v > 0 ? "Infinity" : "-Infinity"
     return String(v)
   }
-  if (typeof v === "string") return JSON.stringify(v)
+  const budget: Budget = { left: maxChars, seen: new WeakSet<object>() }
+  if (typeof v === "string") return quote(v, budget)
   if (typeof v === "boolean" || typeof v === "bigint") return String(v)
   if (v instanceof Error) {
     return `${v.name}: ${v.message}${v.stack ? `\n${v.stack}` : ""}`
@@ -66,17 +86,88 @@ function stringifyInner(v: unknown): string {
   if (ArrayBuffer.isView(v)) {
     return `[${v.constructor.name} byteLength=${v.byteLength}]`
   }
-  const seen = new WeakSet<object>()
-  const out = JSON.stringify(v, (_key, value: unknown) => {
-    if (typeof value === "object" && value !== null) {
-      if (seen.has(value)) return "[Circular]"
-      seen.add(value)
-    }
-    if (typeof value === "function") return "[Function]"
-    if (typeof value === "bigint") return String(value)
-    return value
-  })
-  // JSON.stringify can still return undefined here — e.g. an object whose
-  // `toJSON()` returns undefined. Never let a non-string escape.
-  return typeof out === "string" ? out : String(v)
+  const label = hostLabel(v)
+  if (label) return label
+  // walk() returns undefined where JSON.stringify would — e.g. an object
+  // whose `toJSON()` returns undefined. Never let a non-string escape.
+  return walk(v, "", 0, budget) ?? String(v)
+}
+
+/** JSON-quote a string, reading no more of it than the budget allows. */
+function quote(s: string, b: Budget): string {
+  const out = JSON.stringify(s.length > b.left ? s.slice(0, Math.max(0, b.left)) : s)
+  b.left -= out.length
+  return out
+}
+
+/** `[HTMLDivElement]` / `[Window]` for host objects, whose graphs are huge and useless in a log. */
+function hostLabel(o: object): string | null {
+  const h = o as {
+    window?: unknown
+    nodeType?: unknown
+    nodeName?: unknown
+    constructor?: { name?: unknown }
+  }
+  if (h.window === o) return "[Window]"
+  if (typeof h.nodeType !== "number" || typeof h.nodeName !== "string") return null
+  const name = h.constructor?.name
+  // A plain object that happens to have these fields is data, not a node.
+  return typeof name === "string" && name && name !== "Object" ? `[${name}]` : null
+}
+
+/**
+ * Budgeted equivalent of JSON.stringify for one nested value. Returns the JSON
+ * text, or undefined where JSON.stringify would omit the value.
+ */
+function walk(value: unknown, key: string, depth: number, b: Budget): string | undefined {
+  let v = value
+  if (typeof v === "object" && v !== null) {
+    const toJSON = (v as { toJSON?: unknown }).toJSON
+    if (typeof toJSON === "function") v = toJSON.call(v, key)
+  }
+  if (v === null) return spend("null", b)
+  switch (typeof v) {
+    case "string":
+      return quote(v, b)
+    case "number":
+      return spend(Number.isFinite(v) ? String(v) : "null", b)
+    case "boolean":
+      return spend(String(v), b)
+    case "bigint":
+      return quote(String(v), b)
+    case "function":
+      return quote("[Function]", b)
+    case "object":
+      break
+    default:
+      return undefined // undefined, symbol
+  }
+  const o = v as Record<string, unknown>
+  if (b.seen.has(o)) return quote("[Circular]", b)
+  b.seen.add(o)
+  const label = hostLabel(o)
+  if (label) return quote(label, b)
+  const isArray = Array.isArray(o)
+  if (depth >= MAX_DEPTH) return quote(isArray ? "[Array]" : "[Object]", b)
+  const keys = isArray ? null : Object.keys(o)
+  const total = keys ? keys.length : (o as unknown as unknown[]).length
+  const parts: string[] = []
+  b.left -= 2
+  let i = 0
+  for (; i < total && i < MAX_KEYS && b.left > 0; i++) {
+    const k = keys ? (keys[i] ?? "") : String(i)
+    const child = walk(o[k], k, depth + 1, b)
+    if (!keys) parts.push(child ?? spend("null", b))
+    else if (child !== undefined) parts.push(`${quote(k, b)}:${child}`)
+  }
+  if (i < total) {
+    const more = quote(`${total - i} more`, b)
+    parts.push(keys ? `"…":${more}` : more)
+  }
+  return isArray ? `[${parts.join(",")}]` : `{${parts.join(",")}}`
+}
+
+function spend(text: string, b: Budget): string {
+  b.left -= text.length
+  return text
 }

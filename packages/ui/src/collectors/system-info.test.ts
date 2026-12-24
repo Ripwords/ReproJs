@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test"
+import { SystemInfo } from "@reprojs/shared"
 import { snapshotSystemInfo } from "./system-info"
 
 beforeAll(async () => {
@@ -57,6 +58,19 @@ describe("snapshotSystemInfo", () => {
       expect(snapshotSystemInfo().platform).toBe(navigator.platform)
     } finally {
       if (had) nav.userAgentData = prior
+    }
+  })
+  test("an over-long page URL is cut to what the intake schema accepts", () => {
+    const g = globalThis as unknown as { location: { href: string } }
+    const saved = g.location
+    g.location = { href: `https://app.example.com/search?q=${"a".repeat(5_000)}` }
+    try {
+      const s = snapshotSystemInfo()
+      expect(s.pageUrl.startsWith("https://app.example.com/search?q=aaa")).toBe(true)
+      // The server validates with this schema and answers 400 on failure.
+      expect(SystemInfo.safeParse(s).success).toBe(true)
+    } finally {
+      g.location = saved
     }
   })
 })
