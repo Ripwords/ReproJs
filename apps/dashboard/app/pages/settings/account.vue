@@ -1,31 +1,35 @@
 <script setup lang="ts">
 import PageHeader from "~/components/common/page-header.vue"
+import AppErrorState from "~/components/common/app-error-state.vue"
+import AppLoadingSkeleton from "~/components/common/app-loading-skeleton.vue"
 import { describeApiError } from "~/utils/api-error"
-import { computed, ref } from "vue"
 
 useHead({ title: "Account" })
 
-const { user, role: sessionRole, signOut } = useSession()
+const { session, user, role, signOut } = useSession()
 const toast = useToast()
 const { confirm } = useConfirm()
+const signingOut = ref<"current" | "others">()
 
-const email = computed(() => user.value?.email ?? "")
-const name = computed(() => user.value?.name ?? "")
-const role = computed(() => sessionRole.value ?? "")
-
-const signingOutOthers = ref(false)
-
-async function signOutOtherSessions() {
+async function endSessions(target: "current" | "others") {
+  if (signingOut.value) return
+  const others = target === "others"
   const ok = await confirm({
-    title: "Sign out other sessions?",
-    description: "Other devices will have to sign in again.",
-    confirmLabel: "Sign out others",
-    confirmColor: "warning",
+    title: others ? "Sign out other sessions?" : "Sign out here?",
+    description: others
+      ? "All other browsers and devices will need to sign in again. You'll stay signed in here."
+      : "You'll return to the sign-in page. Your other sessions will stay active.",
+    confirmLabel: others ? "Sign out others" : "Sign out",
+    confirmColor: others ? "warning" : "primary",
     icon: "i-heroicons-arrow-right-on-rectangle",
   })
   if (!ok) return
-  signingOutOthers.value = true
+  signingOut.value = target
   try {
+    if (!others) {
+      await signOut()
+      return
+    }
     await $fetch("/api/auth/revoke-other-sessions", {
       method: "POST",
       credentials: "include",
@@ -37,70 +41,118 @@ async function signOutOtherSessions() {
     })
   } catch (err) {
     toast.add({
-      title: "Could not sign out other sessions",
+      title: others ? "Could not sign out other sessions" : "Could not sign out",
       description: describeApiError(err),
       color: "error",
       icon: "i-heroicons-exclamation-triangle",
     })
   } finally {
-    signingOutOthers.value = false
+    signingOut.value = undefined
   }
 }
 </script>
 
 <template>
-  <div class="space-y-6 max-w-3xl">
+  <div class="max-w-3xl space-y-6">
     <PageHeader
-      eyebrow="Account"
+      eyebrow="Settings"
       title="Account"
-      description="Your profile and sign-in sessions."
+      description="Review your profile, access and sign-in sessions."
     />
-
-    <UCard>
+    <AppLoadingSkeleton
+      v-if="!user && (session.isPending || session.isRefetching)"
+      variant="card"
+      role="status"
+      aria-label="Loading profile"
+    />
+    <AppErrorState
+      v-else-if="!user"
+      role="alert"
+      title="Could not load your profile"
+      message="Try again to check your current session."
+      @retry="session.refetch()"
+    />
+    <UCard v-else>
       <template #header>
         <h2 class="text-base font-semibold text-default">Profile</h2>
       </template>
-      <div class="space-y-4">
-        <UFormField label="Email">
-          <UInput :model-value="email" readonly class="w-full" />
-        </UFormField>
-        <UFormField label="Name">
-          <UInput :model-value="name" readonly class="w-full" />
-        </UFormField>
-        <UFormField label="Role">
-          <UInput :model-value="role" readonly class="w-full" />
-        </UFormField>
-      </div>
-    </UCard>
-
-    <UCard>
-      <template #header>
-        <h2 class="text-base font-semibold text-default">Sessions</h2>
-      </template>
-      <div class="space-y-3">
-        <p class="text-sm text-muted">
-          Signing out of other sessions forces anyone signed in as you on a different device or
-          browser to sign back in. Your current session stays active.
-        </p>
-        <div class="flex justify-end">
-          <UButton
-            label="Sign out all other sessions"
-            color="warning"
-            variant="soft"
-            :loading="signingOutOthers"
-            @click="signOutOtherSessions"
-          />
+      <div class="flex items-center gap-3">
+        <UAvatar
+          size="lg"
+          aria-hidden="true"
+          :text="(user.name?.trim() || user.email || '?').slice(0, 2).toUpperCase()"
+        />
+        <div class="min-w-0 wrap-anywhere">
+          <p class="font-medium">{{ user.name?.trim() || user.email }}</p>
+          <p v-if="user.name?.trim() && user.name !== user.email" class="text-sm text-muted">
+            {{ user.email }}
+          </p>
         </div>
       </div>
-    </UCard>
-
-    <UCard>
-      <template #header>
-        <h2 class="text-base font-semibold text-default">Sign out</h2>
+      <div class="mt-5 space-y-2 border-t border-default pt-5 text-sm">
+        <h3 class="flex items-center gap-2 font-medium">
+          Install role
+          <UBadge
+            variant="subtle"
+            :color="role === 'admin' ? 'primary' : 'neutral'"
+            class="capitalize"
+            >{{ role ?? "Unavailable" }}</UBadge
+          >
+        </h3>
+        <p class="text-muted" v-if="role">
+          {{
+            role === "admin"
+              ? "You can manage users and integrations and have owner access to every project."
+              : "You can access projects you belong to. Your role in each project determines what you can do there."
+          }}
+        </p>
+      </div>
+      <template #footer>
+        <UButton
+          to="/settings/identities"
+          color="neutral"
+          variant="link"
+          class="px-0"
+          icon="i-simple-icons-github"
+          trailing-icon="i-heroicons-arrow-right"
+          label="Manage linked accounts"
+        />
       </template>
-      <div class="flex items-center justify-between gap-4">
-        <p class="text-sm text-muted">Sign out of this session.</p>
-        <UButton label="Sign out" color="error" variant="soft" @click="signOut()" />
+    </UCard>
+    <UCard>
+      <template #header><h2 class="text-base font-semibold text-default">Sessions</h2></template>
+      <div class="space-y-5 text-sm">
+        <div class="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+          <div>
+            <h3 class="font-medium">This browser</h3>
+            <p class="mt-1 text-muted">Keep your other sessions active.</p>
+          </div>
+          <UButton
+            label="Sign out"
+            color="neutral"
+            variant="outline"
+            :disabled="!!signingOut"
+            :loading="signingOut === 'current'"
+            @click="endSessions('current')"
+          />
+        </div>
+        <div
+          class="flex flex-col items-start justify-between gap-3 border-t border-default pt-5 sm:flex-row sm:items-center"
+        >
+          <div>
+            <h3 class="font-medium">Other browsers and devices</h3>
+            <p class="mt-1 text-muted">Sign out everywhere else and stay signed in here.</p>
+          </div>
+          <UButton
+            label="Sign out all other sessions"
+            class="shrink-0"
+            color="warning"
+            variant="soft"
+            :disabled="!!signingOut"
+            :loading="signingOut === 'others'"
+            @click="endSessions('others')"
+          />
+        </div>
       </div>
     </UCard>
   </div>

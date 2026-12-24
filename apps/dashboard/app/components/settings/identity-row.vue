@@ -1,19 +1,15 @@
 <script setup lang="ts">
-type IdentityItem = {
-  provider: "github"
-  externalHandle: string
-  externalAvatarUrl: string | null
-  externalName: string | null
-  linkedAt: string
-}
+import type { InternalApi } from "nitropack/types"
+import RelativeTime from "~/components/common/relative-time.vue"
 
-const props = defineProps<{
-  provider: "github"
+type IdentityItem = InternalApi["/api/me/identities"]["get"]["items"][number]
+
+defineProps<{
   label: string
   icon: string
   item: IdentityItem | null
   connecting: boolean
-  disconnecting?: boolean
+  disconnecting: boolean
 }>()
 const emit = defineEmits<{
   connect: []
@@ -22,28 +18,43 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex items-center justify-between border rounded-md px-4 py-3">
-    <div class="flex items-center gap-3">
-      <UIcon :name="icon" class="size-6" />
-      <div>
-        <div class="font-medium">{{ label }}</div>
-        <div v-if="item" class="text-sm text-muted">
-          Connected as <span class="font-mono">@{{ item.externalHandle }}</span>
+  <UCard>
+    <div class="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
+      <div class="min-w-0 space-y-2 text-sm">
+        <div class="flex flex-wrap items-center gap-2">
+          <UIcon :name="icon" class="size-5" aria-hidden="true" />
+          <h2 class="text-base font-semibold">{{ label }}</h2>
+          <UBadge :color="item ? 'success' : 'neutral'" variant="subtle" role="status">{{
+            item ? "Connected" : "Not connected"
+          }}</UBadge>
         </div>
-        <div v-else class="text-sm text-muted">Not connected</div>
+        <div v-if="item" class="wrap-anywhere">
+          <p>
+            <span v-if="item.externalName">{{ item.externalName }} · </span
+            ><span class="font-mono">@{{ item.externalHandle }}</span>
+          </p>
+          <p class="mt-1 text-muted"><RelativeTime :value="item.linkedAt" prefix="Linked" /></p>
+        </div>
+        <p v-else class="text-muted">You'll go to {{ label }} to approve access to your profile.</p>
       </div>
-    </div>
-    <div>
-      <UButton v-if="!item" :loading="connecting" @click="emit('connect')">Connect</UButton>
+      <UButton
+        v-if="!item"
+        :loading="connecting"
+        trailing-icon="i-heroicons-arrow-top-right-on-square"
+        @click="emit('connect')"
+      >
+        {{ connecting ? "Connecting…" : `Connect ${label}` }}
+      </UButton>
       <UButton
         v-else
-        variant="ghost"
+        variant="outline"
         color="error"
         :loading="disconnecting"
+        :aria-label="`Disconnect ${label} account @${item.externalHandle}`"
         @click="emit('disconnect')"
       >
         Disconnect
       </UButton>
     </div>
-  </div>
+  </UCard>
 </template>
