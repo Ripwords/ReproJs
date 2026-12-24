@@ -85,9 +85,16 @@ async function ensureSharedMedia() {
     sharedMediaLoading.value = false
   }
 }
-watch(activeTab, (t) => {
-  if (t === "sharing") void ensureSharedMedia()
-})
+// `immediate` so a direct link to ?tab=sharing loads the list too. Client
+// only: the loader uses $fetch with the browser's cookie.
+// The role arrives with the project fetch, so wait for it as well.
+watch(
+  [activeTab, canManageSharing],
+  ([t]) => {
+    if (import.meta.client && t === "sharing") void ensureSharedMedia()
+  },
+  { immediate: true },
+)
 
 async function saveGeneral() {
   saving.value = true

@@ -101,17 +101,8 @@ const setupSteps = computed<SetupStep[]>(() => [
   },
 ])
 
-const EVENT_LABEL: Record<string, string> = {
-  status_changed: "changed status",
-  priority_changed: "changed priority",
-  assignee_changed: "reassigned",
-  tag_added: "added a label",
-  tag_removed: "removed a label",
-  github_unlinked: "unlinked GitHub issue",
-}
-
 function describeEvent(e: ProjectOverviewDTO["recentEvents"][number]): string {
-  const label = EVENT_LABEL[e.kind] ?? e.kind
+  const label = eventLabel(e.kind)
   return `${label} on "${e.reportTitle}"`
 }
 </script>

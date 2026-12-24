@@ -14,9 +14,13 @@ const query = ref("")
 const filtered = computed(() => {
   if (!logs.value) return []
   const q = query.value.toLowerCase()
-  return logs.value.console.filter(
-    (e) => levels[e.level] && (q === "" || e.args.some((a) => a.toLowerCase().includes(q))),
-  )
+  // Keep each entry's position in the full list: the open/closed state is
+  // tracked by it, so filtering never moves an open stack trace to another row.
+  return logs.value.console
+    .map((e, idx) => ({ e, idx }))
+    .filter(
+      ({ e }) => levels[e.level] && (q === "" || e.args.some((a) => a.toLowerCase().includes(q))),
+    )
 })
 
 type BadgeColor = "error" | "warning" | "neutral" | "primary" | "info"
@@ -72,14 +76,14 @@ function toggle(i: number) {
 
     <ul class="space-y-1">
       <li
-        v-for="(e, i) in filtered"
-        :key="i"
+        v-for="{ e, idx } in filtered"
+        :key="idx"
         :class="[
           'rounded-md border border-default px-3 py-2 text-sm font-mono cursor-pointer hover:bg-elevated/40 transition',
           e.level === 'error' ? 'border-error/40 bg-error/5' : '',
           e.level === 'warn' ? 'border-warning/40 bg-warning/5' : '',
         ]"
-        @click="toggle(i)"
+        @click="toggle(idx)"
       >
         <div class="flex items-start gap-2">
           <UBadge
@@ -95,7 +99,7 @@ function toggle(i: number) {
           </span>
         </div>
         <pre
-          v-if="expanded.has(i) && e.stack"
+          v-if="expanded.has(idx) && e.stack"
           class="mt-2 text-muted text-sm whitespace-pre-wrap break-all"
           >{{ e.stack }}</pre
         >

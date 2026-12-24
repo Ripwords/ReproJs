@@ -35,10 +35,24 @@ const saving = ref(false)
 const installing = ref(false)
 const unlinkOpen = ref(false)
 
+// Re-seed the form only when the saved settings themselves change. The same
+// fetch is refreshed by "Retry" and the sync-status poll; copying the saved
+// values back on every refresh would throw away edits not yet saved.
+let seededFrom = ""
 watch(
   data,
   (v) => {
     if (!v) return
+    const saved = JSON.stringify([
+      v.repoOwner,
+      v.repoName,
+      v.defaultLabels,
+      v.defaultAssignees,
+      v.pushOnEdit,
+      v.autoCreateOnIntake,
+    ])
+    if (saved === seededFrom) return
+    seededFrom = saved
     selectedRepo.value = { owner: v.repoOwner, name: v.repoName }
     labelsText.value = v.defaultLabels.join(", ")
     assigneesText.value = v.defaultAssignees.join(", ")

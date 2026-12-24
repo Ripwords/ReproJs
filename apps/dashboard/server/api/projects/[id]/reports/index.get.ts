@@ -52,11 +52,17 @@ export default defineEventHandler(async (event): Promise<ReportListDTO> => {
   const sessionGithubLogin = sessionIdentity?.externalHandle ?? null
 
   const q = getQuery(event)
-  const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50)))
+  // `?limit=abc` parses to NaN, and Drizzle leaves LIMIT out for NaN, which
+  // would return every report in the project. Fall back to the defaults.
+  const limitRaw = Number(q.limit ?? 50)
+  const offsetRaw = Number(q.offset ?? 0)
+  const limit = Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, Math.trunc(limitRaw))) : 50
   // Cap offset so `?offset=9999999999` can't force a whole-table scan. 100k
   // rows × a reasonable limit is already well past any human paging — deep
   // archaeology should switch to the filters, not pagination.
-  const offset = Math.max(0, Math.min(Number(q.offset ?? 0), 100_000))
+  const offset = Number.isFinite(offsetRaw)
+    ? Math.max(0, Math.min(Math.trunc(offsetRaw), 100_000))
+    : 0
   const searchRaw = typeof q.q === "string" ? q.q.slice(0, 200).trim() : ""
   const orderBy = buildSortClause(typeof q.sort === "string" ? q.sort : "newest")
 
@@ -69,10 +75,15 @@ export default defineEventHandler(async (event): Promise<ReportListDTO> => {
   )
   const assigneeFilters = resolveAssigneeFilter(assigneeTokens, sessionGithubLogin)
 
-  const whereParts: ReturnType<typeof eq>[] = [eq(reports.projectId, id)]
-  if (statusTokens.length) whereParts.push(inArray(reports.status, statusTokens as ReportStatus[]))
-  if (priorityTokens.length)
-    whereParts.push(inArray(reports.priority, priorityTokens as ReportPriority[]))
+  // Status and priority are kept apart from the other filters so each facet
+  // can be counted without its own filter (see the facet queries below).
+  const statusFilter = statusTokens.length
+    ? inArray(reports.status, statusTokens as ReportStatus[])
+    : undefined
+  const priorityFilter = priorityTokens.length
+    ? inArray(reports.priority, priorityTokens as ReportPriority[])
+    : undefined
+  const whereParts: SQL[] = [eq(reports.projectId, id)]
   if (tagTokens.length) whereParts.push(arrayContains(reports.tags, tagTokens))
   if (assigneeFilters.length) {
     const logins = assigneeFilters.filter((f) => f.type === "login").map((f) => f.login)
@@ -109,6 +120,9 @@ export default defineEventHandler(async (event): Promise<ReportListDTO> => {
       if (combined) whereParts.push(combined)
     }
   }
+  // "Assigned to me" for a user with no linked GitHub login resolves to no
+  // filter at all. That must match nothing, not every report in the project.
+  if (assigneeTokens.length > 0 && assigneeFilters.length === 0) whereParts.push(sql`false`)
   if (searchRaw) {
     const pat = `%${searchRaw}%`
     const searchCondition = or(ilike(reports.title, pat), ilike(reports.description, pat))
@@ -132,9 +146,14 @@ export default defineEventHandler(async (event): Promise<ReportListDTO> => {
     }
   }
 
-  const whereClause = and(...whereParts)
+  const whereClause = and(...whereParts, statusFilter, priorityFilter)
+  // A facet is counted with every filter except its own, so the status tabs
+  // and priority list keep showing how many reports sit behind the options
+  // that are not selected (instead of 0 for all of them).
+  const statusFacetWhere = and(...whereParts, priorityFilter)
+  const priorityFacetWhere = and(...whereParts, statusFilter)
 
-  // Count, main fetch, and facets all use the same whereClause — run concurrently.
+  // Count, main fetch, and facets run concurrently.
   const [countResult, rows, statusRows, priorityRows, assigneeFacetRows, tagRows, sourceFacetRows] =
     await Promise.all([
       db.select({ total: count() }).from(reports).where(whereClause),
@@ -171,12 +190,12 @@ export default defineEventHandler(async (event): Promise<ReportListDTO> => {
       db
         .select({ key: reports.status, c: count() })
         .from(reports)
-        .where(whereClause)
+        .where(statusFacetWhere)
         .groupBy(reports.status),
       db
         .select({ key: reports.priority, c: count() })
         .from(reports)
-        .where(whereClause)
+        .where(priorityFacetWhere)
         .groupBy(reports.priority),
       // Assignee facet: distinct reports per github-login within project scope.
       // We derive avatar from the max-seen avatar url for that login so a

@@ -9,12 +9,16 @@
 // synced public-repo issue can plant JS against every dashboard viewer.
 // DOMPurify strips every dangerous construct before we bind via v-html.
 import DOMPurify from "dompurify"
-import { marked } from "marked"
+import { marked, type Tokens } from "marked"
 
 // Anchor-tag renderer that forces target="_blank" + noopener for external
 // links. DOMPurify then validates the final output.
 const renderer = new marked.Renderer()
-renderer.link = ({ href, title, text }: { href: string; title?: string | null; text: string }) => {
+// A regular function: marked binds `this` to the renderer so the link's
+// inner tokens (bold text, an image, inline code) are rendered, not printed
+// as raw markdown.
+renderer.link = function ({ href, title, tokens }: Tokens.Link) {
+  const text = this.parser.parseInline(tokens)
   const titleAttr = title ? ` title="${title}"` : ""
   return `<a href="${href}"${titleAttr} target="_blank" rel="noopener noreferrer">${text}</a>`
 }

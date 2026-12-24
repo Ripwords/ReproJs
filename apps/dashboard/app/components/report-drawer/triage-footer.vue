@@ -182,7 +182,11 @@ async function retrySync() {
   }
 }
 
+const unlinking = ref(false)
 async function unlink() {
+  // A double-click would send a second POST that fails after the first won.
+  if (unlinking.value) return
+  unlinking.value = true
   try {
     await $fetch(`/api/projects/${props.projectId}/reports/${props.report.id}/github-unlink`, {
       method: "POST",
@@ -198,6 +202,8 @@ async function unlink() {
       color: "error",
       icon: "i-heroicons-exclamation-triangle",
     })
+  } finally {
+    unlinking.value = false
   }
 }
 

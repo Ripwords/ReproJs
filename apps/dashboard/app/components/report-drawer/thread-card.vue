@@ -19,7 +19,14 @@ const { data: thread } = useApi<ReportThreadDTO>(
     key: computed(
       () => `report-thread-${props.report.id}-${props.report.githubIssueNumber ?? "none"}`,
     ),
-    watch: [() => props.report.id, () => props.report.githubIssueNumber],
+    // Status and updatedAt too: the thread lists this report's own row, so a
+    // triage save or live update must repaint it.
+    watch: [
+      () => props.report.id,
+      () => props.report.githubIssueNumber,
+      () => props.report.status,
+      () => props.report.updatedAt,
+    ],
   },
 )
 

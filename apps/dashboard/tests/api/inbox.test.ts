@@ -156,7 +156,7 @@ describe("ticket inbox API", () => {
     expect(body.total).toBe(2)
   })
 
-  test("facet counts reflect current filter set", async () => {
+  test("facet counts apply the other filters but not their own", async () => {
     const owner = await createUser("owner@example.com", "admin")
     const pid = await seedProject({
       name: "Inbox",
@@ -174,7 +174,36 @@ describe("ticket inbox API", () => {
     expect(body.facets.priority.high).toBe(1)
     expect(body.facets.priority.low).toBe(1)
     expect(body.facets.status.open).toBe(2)
-    expect(body.facets.status.closed).toBe(0)
+    // The status tabs must still show what sits behind the unselected tabs.
+    expect(body.facets.status.closed).toBe(1)
+
+    const byPriority = await apiFetch<{
+      total: number
+      facets: { priority: Record<string, number>; status: Record<string, number> }
+    }>(`/api/projects/${pid}/reports?status=open&priority=high`, { headers: { cookie } })
+    expect(byPriority.body.total).toBe(1)
+    // Status facet keeps the priority filter; priority facet keeps the status filter.
+    expect(byPriority.body.facets.status.open).toBe(1)
+    expect(byPriority.body.facets.status.closed).toBe(1)
+    expect(byPriority.body.facets.priority.high).toBe(1)
+    expect(byPriority.body.facets.priority.low).toBe(1)
+  })
+
+  test("assignee=me without a linked GitHub login matches nothing", async () => {
+    const owner = await createUser("owner@example.com", "admin")
+    const pid = await seedProject({
+      name: "Inbox",
+      publicKey: PK,
+      allowedOrigins: [ORIGIN],
+      createdBy: owner,
+    })
+    await seedReport(pid, { status: "open" })
+    await seedReport(pid, { status: "open" })
+    const cookie = await signIn("owner@example.com")
+    const { body } = await apiFetch<{ total: number }>(`/api/projects/${pid}/reports?assignee=me`, {
+      headers: { cookie },
+    })
+    expect(body.total).toBe(0)
   })
 
   test("PATCH single field emits exactly one event", async () => {

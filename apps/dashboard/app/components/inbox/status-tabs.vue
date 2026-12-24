@@ -12,8 +12,9 @@ import { REPORT_STATUSES, statusLabel } from "~/composables/use-report-format"
 
 interface Props {
   selected: ReportStatus[]
+  // Counted by the server with every filter except status, so each tab
+  // shows what you would get by clicking it.
   counts: Record<ReportStatus, number>
-  total: number
 }
 
 const props = defineProps<Props>()
@@ -35,7 +36,8 @@ function isActive(key: TabKey): boolean {
 }
 
 function countFor(key: TabKey): number {
-  return key === "all" ? props.total : (props.counts[key] ?? 0)
+  if (key !== "all") return props.counts[key] ?? 0
+  return REPORT_STATUSES.reduce((sum, s) => sum + (props.counts[s] ?? 0), 0)
 }
 
 function onClick(key: TabKey) {

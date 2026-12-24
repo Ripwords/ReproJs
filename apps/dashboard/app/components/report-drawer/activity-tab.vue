@@ -40,8 +40,18 @@ function summary(e: ReportEventDTO): string {
       const name = p.name ?? p.tag
       return `removed label ${String(name ?? "")}`.trim()
     }
+    case "milestone_changed": {
+      // payload.to is { number, title } or null when the milestone was cleared.
+      const to = p.to as { title?: unknown } | null | undefined
+      return to?.title ? `set milestone ${String(to.title)}` : "cleared the milestone"
+    }
+    case "github_linked":
+      return p.number ? `linked GitHub issue #${String(p.number)}` : "linked a GitHub issue"
+    case "github_unlinked":
+      return p.number ? `unlinked GitHub issue #${String(p.number)}` : "unlinked the GitHub issue"
     default:
-      return e.kind
+      // Never show a raw event name such as "comment_added".
+      return eventLabel(e.kind)
   }
 }
 function actorLabel(e: ReportEventDTO): string {

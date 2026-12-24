@@ -12,7 +12,9 @@ export interface ShortcutMap {
  */
 export function isDialogOpen(target: HTMLElement | null): boolean {
   if (target?.closest('[role="dialog"]')) return true
-  return document.querySelector("[data-dismissable-layer]") !== null
+  // Tooltips are dismissable layers too; hovering a cell that has one must
+  // not switch every shortcut off.
+  return document.querySelector('[data-dismissable-layer]:not([role="tooltip"])') !== null
 }
 
 /**

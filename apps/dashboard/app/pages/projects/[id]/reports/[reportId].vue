@@ -40,13 +40,31 @@ const reportId = computed(() => String(route.params.reportId))
 // Single-report endpoint returns exactly one list-row's shape. useApi forwards
 // the session cookie so protected routes resolve during SSR.
 const {
-  data: report,
+  data: fetched,
   pending,
   refresh,
   error,
 } = useApi<ReportDetailDTO>(() => `/api/projects/${projectId.value}/reports/${reportId.value}`, {
   key: computed(() => `report-${projectId.value}-${reportId.value}`),
   watch: [projectId, reportId],
+})
+
+// useFetch clears `data` whenever a request fails. refresh() runs after every
+// triage save and live update, so one dropped request would blank the whole
+// page ("Report not found"). Keep the last copy that loaded for this report
+// and render from it; only a 404 (deleted / no access) takes it away.
+const lastGood = shallowRef<ReportDetailDTO | null>(null)
+watch(
+  fetched,
+  (next) => {
+    if (next) lastGood.value = next
+  },
+  { immediate: true },
+)
+const report = computed<ReportDetailDTO | null>(() => {
+  if (fetched.value) return fetched.value
+  if (error.value?.statusCode === 404) return null
+  return lastGood.value?.id === reportId.value ? lastGood.value : null
 })
 
 useHead({ title: () => report.value?.title ?? "Report" })

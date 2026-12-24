@@ -17,6 +17,8 @@ import FacetSidebar from "~/components/inbox/facet-sidebar.vue"
 import SearchSort from "~/components/inbox/search-sort.vue"
 import BulkActionBar from "~/components/inbox/bulk-action-bar.vue"
 import AppEmptyState from "~/components/common/app-empty-state.vue"
+import AppErrorState from "~/components/common/app-error-state.vue"
+import { hasProjectRole } from "~/utils/project-role"
 import KeyboardShortcutsModal from "~/components/common/keyboard-shortcuts-modal.vue"
 import {
   INBOX_PAGE_SIZE,
@@ -79,7 +81,16 @@ function applyView(id: QuickViewId) {
 }
 
 const listUrl = computed(() => `/api/projects/${projectId.value}/reports?${toApi()}`)
-const { data, pending, refresh } = useApi<ReportListDTO>(listUrl, { watch: [listUrl] })
+const { data, pending, refresh, error } = useApi<ReportListDTO>(listUrl, { watch: [listUrl] })
+
+// Bulk triage (bulk-update.post) needs the manager role. Viewers get no
+// checkboxes and no bulk bar instead of an action that always fails.
+const { data: meRole } = useApi<{ role: string }>(() => `/api/projects/${projectId.value}/me`, {
+  key: computed(() => `me-role-${projectId.value}`),
+  watch: [projectId],
+  default: () => ({ role: "viewer" }),
+})
+const canTriage = computed(() => hasProjectRole(meRole.value?.role, "manager"))
 
 const reports = computed<ReportSummaryDTO[]>(() => data.value?.items ?? [])
 
@@ -356,23 +367,25 @@ useKeyboardShortcuts({
 
 // ---- Columns ----
 
+const selectColumn: TableColumn<ReportSummaryDTO> = {
+  id: "select",
+  header: ({ table }) =>
+    h(UCheckbox, {
+      modelValue: table.getIsAllPageRowsSelected(),
+      "onUpdate:modelValue": (v: boolean) => table.toggleAllPageRowsSelected(!!v),
+      ariaLabel: "Select all",
+    }),
+  cell: ({ row }) =>
+    h(UCheckbox, {
+      modelValue: row.getIsSelected(),
+      "onUpdate:modelValue": (v: boolean) => row.toggleSelected(!!v),
+      ariaLabel: "Select row",
+      onClick: (e: MouseEvent) => e.stopPropagation(),
+    }),
+}
+
 const columns = computed<TableColumn<ReportSummaryDTO>[]>(() => [
-  {
-    id: "select",
-    header: ({ table }) =>
-      h(UCheckbox, {
-        modelValue: table.getIsAllPageRowsSelected(),
-        "onUpdate:modelValue": (v: boolean) => table.toggleAllPageRowsSelected(!!v),
-        ariaLabel: "Select all",
-      }),
-    cell: ({ row }) =>
-      h(UCheckbox, {
-        modelValue: row.getIsSelected(),
-        "onUpdate:modelValue": (v: boolean) => row.toggleSelected(!!v),
-        ariaLabel: "Select row",
-        onClick: (e: MouseEvent) => e.stopPropagation(),
-      }),
-  },
+  ...(canTriage.value ? [selectColumn] : []),
   {
     accessorKey: "priority",
     header: "Priority",
@@ -552,7 +565,7 @@ function onRowSelect(_e: Event, row: TableRowLike) {
 
       <div class="mb-3">
         <BulkActionBar
-          v-if="checkedIds.length > 0"
+          v-if="canTriage && checkedIds.length > 0"
           :count="checkedIds.length"
           :assignee-options="assigneeOptions"
           :submitting="submittingBulk"
@@ -573,7 +586,6 @@ function onRowSelect(_e: Event, row: TableRowLike) {
         class="mb-3"
         :selected="query.status as ReportStatus[]"
         :counts="data?.facets.status ?? ({} as Record<ReportStatus, number>)"
-        :total="data?.total ?? 0"
         @change="changeStatus"
       />
 
@@ -582,8 +594,16 @@ function onRowSelect(_e: Event, row: TableRowLike) {
         class="flex-1 min-h-0 overflow-y-auto rounded-xl border border-default bg-default"
         @focusin="onTableFocusIn"
       >
+        <!-- A failed fetch leaves no rows; say so instead of "no reports
+             match", which reads as if the data were gone. -->
+        <AppErrorState
+          v-if="error && !pending && reports.length === 0"
+          title="Could not load reports"
+          :message="describeApiError(error)"
+          @retry="refresh()"
+        />
         <AppEmptyState
-          v-if="!pending && reports.length === 0"
+          v-else-if="!pending && reports.length === 0"
           :icon="showInstallState ? 'i-heroicons-inbox' : 'i-heroicons-funnel'"
           :title="showInstallState ? 'No reports yet' : 'No reports match these filters'"
           :description="
