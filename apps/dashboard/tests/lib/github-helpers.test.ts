@@ -183,11 +183,17 @@ test("mentions hidden behind links, emphasis and character references are defuse
     "&#x40;org/team",
     "&#X0040;org/team",
     "&commat;org/team",
+    "xhttps://a.co/@org/team",
+    "1https://a.co/@org/team",
+    "<div>&#64org/team</div>",
+    "<div>&#x40org/team</div>",
+    "<div>&nbsp@org/team</div>",
+    "<div>&#32@org/team</div>",
   ]
   for (const input of hostile) {
     const out = neutralizeUntrusted(input)
     expect(out).not.toContain("@org")
-    expect(out).not.toMatch(/&(#0*64|#[xX]0*40|commat);/)
+    expect(out).not.toMatch(/&(#0*64(?![0-9])|#[xX]0*40(?![0-9a-fA-F])|commat;)/)
   }
   // Ordinary text is left as written.
   expect(neutralizeUntrusted("bob@corp.example")).toBe("bob@corp.example")

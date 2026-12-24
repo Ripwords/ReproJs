@@ -212,12 +212,16 @@ const ZWSP = "\u200B"
 // such a link is part of the link, not a mention, so it is left untouched.
 // The match stops at anything that can end a link in markdown (")", "]", ">",
 // quotes, emphasis marks, "|"), otherwise `[x](https://a.co/)@org/team` would
-// carry a live mention out inside the "url".
+// carry a live mention out inside the "url". It also has to start where
+// GitHub would start a link (line start, space, emphasis mark or "("), so
+// `xhttps://a.co/@org` is not mistaken for one. An "@" straight after a
+// ";"-less character reference (`&nbsp@org`) is defused as well.
 const URL_OR_MENTION =
-  /https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>()[\]*_~`"'|]*)?|(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g
+  /(?<![^\s*_~(])https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>()[\]*_~`"'|]*)?|(?:(?<![A-Za-z0-9])|(?<=&#?[A-Za-z0-9]{1,32}))@(?=[A-Za-z0-9])/g
 
 // Character references GitHub decodes to "@" before it looks for mentions.
-const AT_ENTITY = /&(?=#0*64;|#[xX]0*40;|commat;)/g
+// Numeric ones work without the ";" inside raw HTML, so it is optional here.
+const AT_ENTITY = /&(?=#0*64(?![0-9])|#[xX]0*40(?![0-9a-fA-F])|commat;)/g
 
 /**
  * Make reporter-supplied text safe to place in an issue or comment body.
