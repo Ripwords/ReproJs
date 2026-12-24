@@ -210,9 +210,14 @@ const ZWSP = "\u200B"
 
 // A bare URL GitHub will autolink as a whole (real dotted host). An "@" inside
 // such a link is part of the link, not a mention, so it is left untouched.
-// Anything else that looks like "@name" gets a zero-width space after the "@".
+// The match stops at anything that can end a link in markdown (")", "]", ">",
+// quotes, emphasis marks, "|"), otherwise `[x](https://a.co/)@org/team` would
+// carry a live mention out inside the "url".
 const URL_OR_MENTION =
-  /https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<]*)?|(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])/g
+  /https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>()[\]*_~`"'|]*)?|(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g
+
+// Character references GitHub decodes to "@" before it looks for mentions.
+const AT_ENTITY = /&(?=#0*64;|#[xX]0*40;|commat;)/g
 
 /**
  * Make reporter-supplied text safe to place in an issue or comment body.
@@ -225,6 +230,7 @@ const URL_OR_MENTION =
 export function neutralizeUntrusted(text: string): string {
   return text
     .replace(/<(?=[!?])/g, `<${ZWSP}`)
+    .replace(AT_ENTITY, "&amp;")
     .replace(URL_OR_MENTION, (m) => (m === "@" ? `@${ZWSP}` : m))
 }
 

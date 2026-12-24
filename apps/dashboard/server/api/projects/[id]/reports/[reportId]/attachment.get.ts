@@ -10,7 +10,7 @@ import { and, eq } from "drizzle-orm"
 import { db } from "../../../../../db"
 import { reportAttachments, reports } from "../../../../../db/schema"
 import { getAttachmentVerifySecrets } from "../../../../../lib/env"
-import { requireProjectRole } from "../../../../../lib/permissions"
+import { assertLiveProject, requireProjectRole } from "../../../../../lib/permissions"
 import { getStorage } from "../../../../../lib/storage"
 import { verifyAttachmentTokenAny } from "../../../../../lib/signed-attachment-url"
 import { isEmbeddableImage } from "../../../../../lib/github-helpers"
@@ -55,6 +55,9 @@ export default defineEventHandler(async (event) => {
     if (!ok) {
       throw createError({ statusCode: 401, statusMessage: "Invalid or expired token" })
     }
+    // A signed link outlives the session that minted it. Once the project is
+    // deleted it must stop serving, same as the session path below.
+    await assertLiveProject(projectId)
   } else {
     await requireProjectRole(event, projectId, "viewer")
   }

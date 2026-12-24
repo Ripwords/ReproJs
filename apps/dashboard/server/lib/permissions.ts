@@ -71,7 +71,7 @@ export function isUuid(value: string): boolean {
  * 404 too: comparing it to the uuid column would make Postgres throw
  * (22P02) and surface as a 500.
  */
-async function assertLiveProject(projectId: string): Promise<void> {
+export async function assertLiveProject(projectId: string): Promise<void> {
   if (isUuid(projectId)) {
     const [project] = await db
       .select({ id: projects.id })

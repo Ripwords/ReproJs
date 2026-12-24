@@ -11,7 +11,7 @@ import type { GitHubInstallationClient } from "@reprojs/integrations-github"
 import { __setClientOverride } from "../../server/lib/github"
 import { reconcileReport } from "../../server/lib/github-reconcile"
 import { db } from "../../server/db"
-import { githubIntegrations, reportAttachments } from "../../server/db/schema"
+import { githubIntegrations, projects, reportAttachments } from "../../server/db/schema"
 import {
   createUser,
   makePngBlob,
@@ -200,6 +200,12 @@ describe("github issue body — pictures from gallery media and uploads", () => 
     bare.searchParams.delete("token")
     bare.searchParams.delete("expires")
     expect((await fetch(bare)).status).toBe(401)
+
+    // Deleting the project kills the links that are already out on GitHub.
+    await db.update(projects).set({ deletedAt: new Date() }).where(eq(projects.id, pid))
+    const afterDelete = (await fetch(good)).status
+    expect(afterDelete).toBe(404)
+    denied.push({ kind: "any (project deleted)", status: afterDelete })
 
     expect(idOf("media")).not.toBe("")
     await mkdir(new URL("../../test-results/", import.meta.url).pathname, { recursive: true })

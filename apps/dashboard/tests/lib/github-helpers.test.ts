@@ -5,6 +5,7 @@ import {
   computeBackoff,
   GITHUB_EMBED_SCREENSHOT_TTL_SECONDS,
   labelsFor,
+  neutralizeUntrusted,
 } from "../../server/lib/github-helpers"
 import {
   buildSignedAttachmentUrl,
@@ -167,6 +168,34 @@ function liveMentions(text: string): string[] {
   const withoutLinks = text.replace(/https?:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\S*/g, "")
   return withoutLinks.match(/(?<![A-Za-z0-9_])@[A-Za-z0-9][A-Za-z0-9-]*/g) ?? []
 }
+
+// Ways of hiding a mention behind something markdown renders away. After
+// neutralising, no "@" may sit directly in front of the name any more.
+test("mentions hidden behind links, emphasis and character references are defused", () => {
+  const hostile = [
+    "[x](https://a.co/)@org/team",
+    "<https://a.co/>@org/team",
+    "_@org/team_",
+    "__@org/team__",
+    "*@org/team*",
+    "&#64;org/team",
+    "&#0064;org/team",
+    "&#x40;org/team",
+    "&#X0040;org/team",
+    "&commat;org/team",
+  ]
+  for (const input of hostile) {
+    const out = neutralizeUntrusted(input)
+    expect(out).not.toContain("@org")
+    expect(out).not.toMatch(/&(#0*64|#[xX]0*40|commat);/)
+  }
+  // Ordinary text is left as written.
+  expect(neutralizeUntrusted("bob@corp.example")).toBe("bob@corp.example")
+  expect(neutralizeUntrusted("https://medium.com/@writer/post")).toBe(
+    "https://medium.com/@writer/post",
+  )
+  expect(neutralizeUntrusted("Tom &amp; Jerry &#65; &copy;")).toBe("Tom &amp; Jerry &#65; &copy;")
+})
 
 // Reports arrive from an anonymous public intake, so everything below treats
 // the description, metadata, page URL and logs as hostile input.
