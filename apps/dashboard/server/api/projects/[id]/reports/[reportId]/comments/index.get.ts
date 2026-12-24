@@ -3,6 +3,7 @@ import { createError, defineEventHandler, getRouterParam } from "h3"
 import { and, asc, eq, isNull } from "drizzle-orm"
 import { db } from "../../../../../../db"
 import { reportComments } from "../../../../../../db/schema/report-comments"
+import { reports } from "../../../../../../db/schema/reports"
 import { user } from "../../../../../../db/schema/auth-schema"
 import { userIdentities } from "../../../../../../db/schema/user-identities"
 import { requireProjectRole } from "../../../../../../lib/permissions"
@@ -12,6 +13,15 @@ export default defineEventHandler(async (event) => {
   const reportId = getRouterParam(event, "reportId")
   if (!projectId || !reportId) throw createError({ statusCode: 400, statusMessage: "Missing ids" })
   await requireProjectRole(event, projectId, "viewer")
+
+  // Confirm the report belongs to this project before returning anything —
+  // the role check above only covers the project in the URL.
+  const [owned] = await db
+    .select({ id: reports.id })
+    .from(reports)
+    .where(and(eq(reports.id, reportId), eq(reports.projectId, projectId)))
+    .limit(1)
+  if (!owned) throw createError({ statusCode: 404, statusMessage: "Report not found" })
 
   const rows = await db
     .select({

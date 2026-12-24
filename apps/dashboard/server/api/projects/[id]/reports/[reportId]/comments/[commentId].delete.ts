@@ -3,8 +3,9 @@ import { createError, defineEventHandler, getRouterParam, setResponseStatus } fr
 import { and, eq, isNull } from "drizzle-orm"
 import { db } from "../../../../../../db"
 import { reportComments } from "../../../../../../db/schema/report-comments"
+import { reports } from "../../../../../../db/schema/reports"
 import { reportSyncJobs } from "../../../../../../db/schema/github-integrations"
-import { requireProjectRole } from "../../../../../../lib/permissions"
+import { isUuid, requireProjectRole } from "../../../../../../lib/permissions"
 import { publishReportStream } from "../../../../../../lib/report-events-bus"
 import { enqueueCommentDelete } from "../../../../../../lib/enqueue-sync"
 
@@ -22,6 +23,17 @@ export default defineEventHandler(async (event) => {
   }
 
   const { session } = await requireProjectRole(event, projectId, "manager")
+
+  // The role check only covers the project in the URL; the report (and so
+  // the comment) must belong to it too.
+  const [owned] = await db
+    .select({ id: reports.id })
+    .from(reports)
+    .where(and(eq(reports.id, reportId), eq(reports.projectId, projectId)))
+    .limit(1)
+  if (!owned || !isUuid(commentId)) {
+    throw createError({ statusCode: 404, statusMessage: "Comment not found" })
+  }
 
   const [comment] = await db
     .select()

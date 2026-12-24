@@ -36,6 +36,10 @@ export default defineEventHandler(async (event) => {
   }
 
   const [project] = await db.select().from(projects).where(eq(projects.id, invite.projectId))
+  // Same answer as accept: an invite to a deleted project no longer exists.
+  if (!project || project.deletedAt !== null) {
+    throw createError({ statusCode: 404, statusMessage: "Invitation not found" })
+  }
   const [inviter] = await db.select().from(user).where(eq(user.id, invite.invitedBy))
 
   return {

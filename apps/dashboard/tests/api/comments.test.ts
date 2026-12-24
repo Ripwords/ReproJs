@@ -571,4 +571,100 @@ describe("comments API", () => {
     expect(body.items[0].body).toBe("First")
     expect(body.items[1].body).toBe("Second")
   })
+
+  /* eslint-disable no-await-in-loop -- requests must run one after another: each asserts on shared DB state */
+  test("a member of project A cannot read, edit or delete project B's comments through project A's URL", async () => {
+    const adminId = await createUser("admin-idor@example.com", "admin")
+    const projectA = await seedProject({
+      name: "A",
+      publicKey: PK,
+      allowedOrigins: [ORIGIN],
+      createdBy: adminId,
+    })
+    const projectB = await seedProject({
+      name: "B",
+      publicKey: "rp_pk_COMMENTSB000000000000000",
+      allowedOrigins: [ORIGIN],
+      createdBy: adminId,
+    })
+    const reportB = await seedReport(projectB)
+
+    // Mallory can view A and manage A, and belongs to B in no way. Victor is
+    // a legitimate manager of B who wrote the secret comment.
+    const viewerA = await seedMember("viewer-a@example.com", projectA, "viewer")
+    const mallory = await seedMember("mallory@example.com", projectA, "manager")
+    const victor = await seedMember("victor@example.com", projectB, "manager")
+
+    const created = await apiFetch<{ comment: { id: string } }>(
+      `/api/projects/${projectB}/reports/${reportB}/comments`,
+      {
+        method: "POST",
+        headers: { cookie: victor.cookie },
+        body: JSON.stringify({ body: "secret B detail" }),
+      },
+    )
+    expect(created.status).toBe(201)
+    const victorCommentId = created.body.comment.id
+
+    // Worst case for edit/delete: a B comment that Mallory "authored" (e.g.
+    // written before being removed from B). Author-only checks pass, so only
+    // the project/report ownership check stands in the way.
+    const [malloryComment] = await db
+      .insert(reportComments)
+      .values({
+        reportId: reportB,
+        userId: mallory.userId,
+        source: "dashboard",
+        body: "mallory was here",
+      })
+      .returning({ id: reportComments.id })
+    if (!malloryComment) throw new Error("seed comment failed")
+
+    const crossUrl = `/api/projects/${projectA}/reports/${reportB}/comments`
+
+    // Read: project A's viewer asks for B's report through A's URL.
+    for (const cookie of [viewerA.cookie, mallory.cookie]) {
+      const read = await apiFetch(crossUrl, { headers: { cookie } })
+      expect(read.status).toBe(404)
+      expect(JSON.stringify(read.body)).not.toContain("secret B detail")
+    }
+
+    // Write: post, edit and delete through A's URL all 404.
+    const post = await apiFetch(crossUrl, {
+      method: "POST",
+      headers: { cookie: mallory.cookie },
+      body: JSON.stringify({ body: "injected" }),
+    })
+    expect(post.status).toBe(404)
+    for (const commentId of [malloryComment.id, victorCommentId]) {
+      const patch = await apiFetch(`${crossUrl}/${commentId}`, {
+        method: "PATCH",
+        headers: { cookie: mallory.cookie },
+        body: JSON.stringify({ body: "rewritten" }),
+      })
+      expect(patch.status).toBe(404)
+      const del = await apiFetch(`${crossUrl}/${commentId}`, {
+        method: "DELETE",
+        headers: { cookie: mallory.cookie },
+      })
+      expect(del.status).toBe(404)
+    }
+
+    // Nothing in B changed.
+    const rows = await db
+      .select({ body: reportComments.body, deletedAt: reportComments.deletedAt })
+      .from(reportComments)
+      .where(eq(reportComments.reportId, reportB))
+    expect(rows.map((r) => r.body).toSorted()).toEqual(["mallory was here", "secret B detail"])
+    expect(rows.every((r) => r.deletedAt === null)).toBe(true)
+
+    // The legitimate path is untouched: B's own manager still reads both.
+    const legit = await apiFetch<{ items: { body: string }[] }>(
+      `/api/projects/${projectB}/reports/${reportB}/comments`,
+      { headers: { cookie: victor.cookie } },
+    )
+    expect(legit.status).toBe(200)
+    expect(legit.body.items).toHaveLength(2)
+  })
+  /* eslint-enable no-await-in-loop */
 })

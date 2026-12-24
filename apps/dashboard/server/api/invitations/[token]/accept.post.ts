@@ -1,7 +1,7 @@
-import { and, eq } from "drizzle-orm"
+import { and, eq, isNull } from "drizzle-orm"
 import { createError, defineEventHandler, getRouterParam } from "h3"
 import { db } from "../../../db"
-import { projectInvitations, projectMembers } from "../../../db/schema"
+import { projectInvitations, projectMembers, projects } from "../../../db/schema"
 import { requireSession } from "../../../lib/permissions"
 
 export default defineEventHandler(async (event) => {
@@ -18,6 +18,15 @@ export default defineEventHandler(async (event) => {
   if (session.email.toLowerCase() !== invite.email.toLowerCase()) {
     throw createError({ statusCode: 403, statusMessage: "email_mismatch" })
   }
+
+  // The project was soft-deleted after the invite went out: joining it would
+  // add a member to something nobody can open. Same 404 as an unknown token.
+  const [liveProject] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, invite.projectId), isNull(projects.deletedAt)))
+    .limit(1)
+  if (!liveProject) throw createError({ statusCode: 404, statusMessage: "Invitation not found" })
 
   if (invite.status === "accepted") {
     // Idempotent replay — same payload as a fresh success.

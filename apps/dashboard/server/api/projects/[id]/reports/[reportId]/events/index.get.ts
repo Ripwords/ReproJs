@@ -22,8 +22,12 @@ export default defineEventHandler(async (event) => {
   if (!owned) throw createError({ statusCode: 404, statusMessage: "Report not found" })
 
   const q = getQuery(event)
-  const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50)))
-  const offset = Math.max(0, Number(q.offset ?? 0))
+  // Number("abc") is NaN, and NaN survives Math.min/max — Drizzle then drops
+  // the LIMIT/OFFSET clause entirely. Fall back to the defaults instead.
+  const rawLimit = Number(q.limit ?? 50)
+  const rawOffset = Number(q.offset ?? 0)
+  const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 50
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0
 
   const [countResult, rows] = await Promise.all([
     db.select({ total: count() }).from(reportEvents).where(eq(reportEvents.reportId, reportId)),

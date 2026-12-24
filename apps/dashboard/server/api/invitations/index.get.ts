@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, isNull } from "drizzle-orm"
 import { defineEventHandler } from "h3"
 import { db } from "../../db"
 import { projectInvitations, projects, user } from "../../db/schema"
@@ -33,7 +33,14 @@ export default defineEventHandler(async (event): Promise<PendingInvitationDTO[]>
     .from(projectInvitations)
     .innerJoin(projects, eq(projects.id, projectInvitations.projectId))
     .innerJoin(user, eq(user.id, projectInvitations.invitedBy))
-    .where(and(eq(projectInvitations.email, emailLower), eq(projectInvitations.status, "pending")))
+    .where(
+      and(
+        eq(projectInvitations.email, emailLower),
+        eq(projectInvitations.status, "pending"),
+        // An invite to a soft-deleted project leads nowhere — hide it.
+        isNull(projects.deletedAt),
+      ),
+    )
     .orderBy(desc(projectInvitations.createdAt))
 
   return rows
