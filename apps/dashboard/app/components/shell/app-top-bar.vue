@@ -36,7 +36,9 @@ const userItems = computed(() => [
 </script>
 
 <template>
-  <header class="h-12 flex items-center justify-between px-4 border-b border-default bg-default">
+  <header
+    class="h-12 flex items-center justify-between px-2 sm:px-4 border-b border-default bg-default"
+  >
     <AppProjectSwitcher />
     <div class="flex items-center gap-1">
       <UButton
@@ -55,6 +57,8 @@ const userItems = computed(() => [
           variant="ghost"
           size="sm"
           :label="email"
+          :title="email"
+          :ui="{ label: 'max-sm:max-w-16' }"
           trailing-icon="i-heroicons-chevron-down"
         />
       </UDropdownMenu>

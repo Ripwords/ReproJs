@@ -17,9 +17,18 @@ import { useRoute } from "vue-router"
 
 const route = useRoute()
 const { isAdmin } = useSession()
-const collapsed = useCookie<boolean>("sidebar-collapsed", {
+const collapsedPref = useCookie<boolean>("sidebar-collapsed", {
   default: () => false,
 })
+// On a phone the full 16rem sidebar leaves ~110px for the page, so every
+// screen is unreadable. Below the `md` breakpoint it is always the icon
+// rail, whatever the saved preference says.
+// Only after mount: the server cannot know the width, and a value that
+// differs during hydration would leave the server-rendered width in place.
+const isMounted = useMounted()
+const narrowQuery = useMediaQuery("(max-width: 767px)")
+const isNarrow = computed(() => isMounted.value && narrowQuery.value)
+const collapsed = computed(() => isNarrow.value || collapsedPref.value)
 
 // Remember the most-recently-visited project across route changes so the
 // project nav stays visible even on admin-scope pages (/settings/users,
@@ -123,7 +132,7 @@ const adminItems = computed<NavItem[]>(() => {
 const width = computed(() => (collapsed.value ? "w-16" : "w-64"))
 
 function toggle() {
-  collapsed.value = !collapsed.value
+  collapsedPref.value = !collapsedPref.value
 }
 
 function isActive(item: NavItem): boolean {
@@ -157,6 +166,7 @@ function isActive(item: NavItem): boolean {
         <span>Repro</span>
       </NuxtLink>
       <button
+        v-if="!isNarrow"
         type="button"
         class="inline-flex items-center justify-center size-8 rounded-lg text-muted hover:text-default hover:bg-elevated/60 transition-colors"
         :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
@@ -167,6 +177,11 @@ function isActive(item: NavItem): boolean {
           class="size-4"
         />
       </button>
+      <!-- On a phone the rail cannot expand, so show the logo instead. -->
+      <NuxtLink v-else to="/" aria-label="Repro home">
+        <img src="/icon-light.svg" alt="" class="size-6 rounded-[5px] dark:hidden" />
+        <img src="/icon-dark.svg" alt="" class="size-6 rounded-[5px] hidden dark:block" />
+      </NuxtLink>
     </div>
 
     <!-- Nav. Rows are standalone NuxtLinks so we can control their type
