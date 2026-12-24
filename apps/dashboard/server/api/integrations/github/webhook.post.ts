@@ -1,6 +1,6 @@
 // apps/dashboard/server/api/integrations/github/webhook.post.ts
 import { createError, defineEventHandler, getHeader, readRawBody, setResponseStatus } from "h3"
-import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { verifyWebhookSignature } from "@reprojs/integrations-github"
 import { db } from "../../../db"
 import {
@@ -38,6 +38,10 @@ import { stripBotFooter } from "../../../lib/comment-serializer"
 import { getCommentSigningSecret } from "../../../lib/env"
 import { resolveGithubUser } from "../../../lib/github-identities"
 import { isUniqueViolation } from "../../../lib/pg-errors"
+
+// Written to github_integrations.last_error when GitHub suspends the
+// installation, and required by `unsuspend` before it reconnects a row.
+const SUSPENDED_BY_GITHUB = "GitHub App installation suspended"
 
 interface IssueAssignee {
   login: string
@@ -246,23 +250,39 @@ export default defineEventHandler(async (event) => {
 
     if (kind === "installation") {
       const p = payload as InstallationPayload
-      if (p.action === "deleted" || p.action === "suspend") {
+      if (p.action === "deleted") {
         await db
           .update(githubIntegrations)
           .set({ status: "disconnected", updatedAt: new Date() })
           .where(eq(githubIntegrations.installationId, p.installation.id))
         invalidateInstallationRepos(p.installation.id)
-      } else if (p.action === "unsuspend") {
-        // GitHub lifts a suspension without a reinstall, so no OAuth round-trip
-        // ever flips the row back. Only rows that still have a repo picked are
-        // restored — a `disconnected` row without one needs the picker anyway.
+      } else if (p.action === "suspend") {
+        // Tag only the rows this suspension actually switched off. A row an
+        // owner had already disconnected keeps its own last_error, so the
+        // later `unsuspend` can tell the two apart.
         await db
           .update(githubIntegrations)
-          .set({ status: "connected", updatedAt: new Date() })
+          .set({
+            status: "disconnected",
+            lastError: sql`CASE WHEN ${githubIntegrations.status} = 'connected' THEN ${SUSPENDED_BY_GITHUB} ELSE ${githubIntegrations.lastError} END`,
+            updatedAt: new Date(),
+          })
+          .where(eq(githubIntegrations.installationId, p.installation.id))
+        invalidateInstallationRepos(p.installation.id)
+      } else if (p.action === "unsuspend") {
+        // GitHub lifts a suspension without a reinstall, so no OAuth round-trip
+        // ever flips the row back. Only rows the suspension itself switched
+        // off are restored — one an owner disconnected on purpose stays off.
+        // And only rows that still have a repo picked — a `disconnected` row
+        // without one needs the picker anyway.
+        await db
+          .update(githubIntegrations)
+          .set({ status: "connected", lastError: null, updatedAt: new Date() })
           .where(
             and(
               eq(githubIntegrations.installationId, p.installation.id),
               eq(githubIntegrations.status, "disconnected"),
+              eq(githubIntegrations.lastError, SUSPENDED_BY_GITHUB),
               ne(githubIntegrations.repoOwner, ""),
               ne(githubIntegrations.repoName, ""),
             ),

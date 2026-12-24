@@ -100,8 +100,12 @@ async function processClaimedJob(job: SyncJob): Promise<void> {
     }
   } catch (err) {
     if (err instanceof ReconcileSkipped) {
-      // reconcileReport has already deleted the job row (and siblings) —
-      // nothing left to update.
+      // A skipped job is stale (no connected integration), not failed.
+      // reconcileReport deletes its rows itself, but the two comment jobs
+      // throw without deleting — left alone the row would sit in `syncing`,
+      // get swept as "worker crashed" and end up `failed`. Delete by key;
+      // a no-op when the row is already gone.
+      await db.delete(reportSyncJobs).where(jobKey)
       return
     }
     const attempts = job.attempts + 1

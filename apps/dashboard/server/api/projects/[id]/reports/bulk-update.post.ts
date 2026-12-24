@@ -12,6 +12,7 @@ import { githubIntegrations, reportAssignees, reportEvents, reports } from "../.
 import { buildReportEvents } from "../../../../lib/report-events"
 import { enqueueSync } from "../../../../lib/enqueue-sync"
 import { requireProjectRole } from "../../../../lib/permissions"
+import { publishReportStream } from "../../../../lib/report-events-bus"
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, "id")
@@ -21,15 +22,20 @@ export default defineEventHandler(async (event) => {
 
   const body = await readValidatedBody(event, (b: unknown) => BulkUpdateInput.parse(b))
 
-  const toEnqueue: string[] = []
+  // A repeated id would make the "all ids found" check below fail with a
+  // misleading 400, and would diff the same report twice.
+  const reportIds = [...new Set(body.reportIds)]
 
-  const { updated, shouldEnqueue } = await db.transaction(async (tx) => {
+  // Every report this request really changed (status and/or assignees).
+  const changedIds: string[] = []
+
+  const { updated, toEnqueue } = await db.transaction(async (tx) => {
     const currents = await tx
       .select()
       .from(reports)
-      .where(and(eq(reports.projectId, id), inArray(reports.id, body.reportIds)))
+      .where(and(eq(reports.projectId, id), inArray(reports.id, reportIds)))
 
-    if (currents.length !== body.reportIds.length) {
+    if (currents.length !== reportIds.length) {
       throw createError({
         statusCode: 400,
         statusMessage: "One or more reportIds not found in this project",
@@ -39,8 +45,17 @@ export default defineEventHandler(async (event) => {
     // When bulk-assigning, every row must already be linked to a GitHub
     // issue — assignees have nowhere else to land. Reject the whole batch
     // up front instead of silently skipping the unlinked rows.
-    let integrationConnected = false
-    let pushOnEdit = false
+    //
+    // The integration is loaded for every bulk update, not only assignee
+    // ones: a status-only change on linked reports must reach GitHub too,
+    // exactly like the single-report PATCH (lib/triage.ts).
+    const [gi] = await tx
+      .select({ pushOnEdit: githubIntegrations.pushOnEdit, status: githubIntegrations.status })
+      .from(githubIntegrations)
+      .where(eq(githubIntegrations.projectId, id))
+      .limit(1)
+    const integrationConnected = gi?.status === "connected"
+    const pushOnEdit = gi?.pushOnEdit === true
     if (body.assignees !== undefined) {
       const unlinked = currents.filter((r) => r.githubIssueNumber === null)
       if (unlinked.length > 0) {
@@ -49,16 +64,9 @@ export default defineEventHandler(async (event) => {
           statusMessage: `${unlinked.length} report(s) are not linked to a GitHub issue — assignees are GitHub-only`,
         })
       }
-      const [gi] = await tx
-        .select({ pushOnEdit: githubIntegrations.pushOnEdit, status: githubIntegrations.status })
-        .from(githubIntegrations)
-        .where(eq(githubIntegrations.projectId, id))
-        .limit(1)
-      if (!gi || gi.status !== "connected") {
+      if (!integrationConnected) {
         throw createError({ statusCode: 409, statusMessage: "Project is not connected to GitHub" })
       }
-      integrationConnected = true
-      pushOnEdit = gi.pushOnEdit
     }
 
     const sharedPatch: Partial<typeof reports.$inferInsert> = {}
@@ -77,7 +85,7 @@ export default defineEventHandler(async (event) => {
 
       updatedIds.push(current.id)
       allEvents.push(...buildReportEvents(current.id, id, actorId, change))
-      toEnqueue.push(current.id)
+      changedIds.push(current.id)
     }
 
     if (updatedIds.length > 0) {
@@ -91,14 +99,14 @@ export default defineEventHandler(async (event) => {
     if (body.assignees !== undefined) {
       const proposed = body.assignees
       const allCurrent =
-        body.reportIds.length > 0
+        reportIds.length > 0
           ? await tx
               .select({
                 reportId: reportAssignees.reportId,
                 login: reportAssignees.githubLogin,
               })
               .from(reportAssignees)
-              .where(inArray(reportAssignees.reportId, body.reportIds))
+              .where(inArray(reportAssignees.reportId, reportIds))
           : []
 
       const currentByReport = new Map<string, string[]>()
@@ -110,7 +118,7 @@ export default defineEventHandler(async (event) => {
       }
 
       type AssigneeDiff = { reportId: string; toRemove: string[]; toAdd: string[] }
-      const diffs: AssigneeDiff[] = body.reportIds.map((reportId) => {
+      const diffs: AssigneeDiff[] = reportIds.map((reportId) => {
         const currentLogins = currentByReport.get(reportId) ?? []
         return {
           reportId,
@@ -166,13 +174,13 @@ export default defineEventHandler(async (event) => {
             payload: { githubLogin: login },
           })
         }
-        if ((toRemove.length > 0 || toAdd.length > 0) && !toEnqueue.includes(reportId)) {
-          toEnqueue.push(reportId)
+        if ((toRemove.length > 0 || toAdd.length > 0) && !changedIds.includes(reportId)) {
+          changedIds.push(reportId)
         }
       }
 
       // Bump updatedAt for assignee-only changes (rows not already in updatedIds).
-      const assigneeOnlyChanged = body.reportIds.filter((rid) => !updatedIds.includes(rid))
+      const assigneeOnlyChanged = reportIds.filter((rid) => !updatedIds.includes(rid))
       if (assigneeOnlyChanged.length > 0) {
         await tx
           .update(reports)
@@ -183,24 +191,30 @@ export default defineEventHandler(async (event) => {
 
     if (allEvents.length > 0) await tx.insert(reportEvents).values(allEvents)
 
+    // Only reports that already have an issue are pushed. A reconcile job
+    // for an unlinked report would CREATE an issue, which a bulk status
+    // change must never do.
+    const linkedIds = new Set(currents.filter((r) => r.githubIssueNumber !== null).map((r) => r.id))
     return {
       updated: updatedIds,
-      shouldEnqueue: integrationConnected && pushOnEdit,
+      toEnqueue:
+        integrationConnected && pushOnEdit ? changedIds.filter((rid) => linkedIds.has(rid)) : [],
     }
   })
 
   // Fan-out enqueueSync calls after the transaction commits — enqueueSync
-  // uses its own db handle (not the tx), and is a no-op if push-on-edit is
-  // off, so the extra server-side check here just avoids N DB round-trips.
-  if (shouldEnqueue) {
-    await Promise.all(
-      toEnqueue.map((rid) =>
-        enqueueSync(rid, id).catch((err) =>
-          console.error(`[bulk] enqueueSync failed for ${rid}`, err),
-        ),
+  // uses its own db handle (not the tx).
+  await Promise.all(
+    toEnqueue.map((rid) =>
+      enqueueSync(rid, id).catch((err) =>
+        console.error(`[bulk] enqueueSync failed for ${rid}`, err),
       ),
-    )
-  }
+    ),
+  )
+
+  // Same live-update event the single-report PATCH publishes, so an open
+  // report page refreshes after a bulk change.
+  for (const rid of changedIds) publishReportStream(rid, { kind: "triage" })
 
   return { updated }
 })
