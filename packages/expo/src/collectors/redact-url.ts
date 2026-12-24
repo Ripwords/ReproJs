@@ -48,18 +48,20 @@ export function redactUrlSecrets(
   const base = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt)
   const query = queryAt === -1 ? null : beforeHash.slice(queryAt + 1)
 
-  // `scheme://user:pass@host` — only up to the first "/", so an "@" in the
+  // `scheme://user:pass@host` — up to the LAST "@" before the first "/", so
+  // a password that itself contains "@" is fully masked and an "@" in the
   // path is left alone.
-  let out = base.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, `$1${MASK}@`)
+  let out = base.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, `$1${MASK}@`)
   if (query !== null) out += `?${redactPairs(query, deny)}`
   if (fragment !== null) {
     // A fragment is either params (`#a=1&b=2`) or a client-side route that
-    // may carry its own query (`#/reset?token=…`).
+    // may carry its own query (`#/reset?token=…`). Both halves are checked: a
+    // "?" inside a later param must not shield the params before it.
     const routeQueryAt = fragment.indexOf("?")
     out +=
       routeQueryAt === -1
         ? `#${redactPairs(fragment, deny)}`
-        : `#${fragment.slice(0, routeQueryAt + 1)}${redactPairs(fragment.slice(routeQueryAt + 1), deny)}`
+        : `#${redactPairs(fragment.slice(0, routeQueryAt), deny)}?${redactPairs(fragment.slice(routeQueryAt + 1), deny)}`
   }
   return out
 }

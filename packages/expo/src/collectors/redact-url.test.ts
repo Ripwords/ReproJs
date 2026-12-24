@@ -91,3 +91,17 @@ test("takes a custom key list", () => {
     "https://api.test/x?session_id=REDACTED&token=2",
   )
 })
+
+test("a password containing '@' is masked whole", () => {
+  expect(redactUrlSecrets("https://alice:p@ss@w0rd@api.test/x")).toBe("https://REDACTED@api.test/x")
+})
+
+test("a '?' in a later fragment param does not shield the params before it", () => {
+  expect(redactUrlSecrets("https://app.test/cb#access_token=abc&next=x?y&token=def")).toBe(
+    "https://app.test/cb#access_token=REDACTED&next=x?y&token=REDACTED",
+  )
+  // A client-side route keeps its path.
+  expect(redactUrlSecrets("https://app.test/#/reset?token=abc&step=2")).toBe(
+    "https://app.test/#/reset?token=REDACTED&step=2",
+  )
+})
