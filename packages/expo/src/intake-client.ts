@@ -18,12 +18,36 @@ export class IntakeError extends Error {
    * retryable so the offline queue keeps working.
    */
   fatal: boolean
-  constructor(status: number, message: string, opts?: { fatal?: boolean; retryable?: boolean }) {
+  /** The server's `Retry-After`, in milliseconds; null when it sent none. */
+  retryAfterMs: number | null
+  constructor(
+    status: number,
+    message: string,
+    opts?: { fatal?: boolean; retryable?: boolean; retryAfterMs?: number | null },
+  ) {
     super(message)
     this.status = status
     this.fatal = opts?.fatal ?? false
     this.retryable = !this.fatal && (opts?.retryable ?? (status >= 500 || status === 429))
+    this.retryAfterMs = opts?.retryAfterMs ?? null
   }
+}
+
+/**
+ * Milliseconds to wait according to a `Retry-After` header: either whole
+ * seconds or an HTTP date. Null when the header is missing or unreadable, so
+ * the caller falls back to its own backoff.
+ */
+export function parseRetryAfter(value: string | null | undefined, now: number): number | null {
+  const text = value?.trim()
+  if (!text) return null
+  if (/^\d+$/.test(text)) return Number(text) * 1000
+  // An HTTP date always has letters (day and month names). Requiring them
+  // keeps Date.parse from reading "-5" or "1.5" as a date.
+  if (!/[a-z]/i.test(text)) return null
+  const at = Date.parse(text)
+  if (Number.isNaN(at)) return null
+  return Math.max(0, at - now)
 }
 
 /** Upper bound for one multipart POST. Generous because a report can carry
@@ -233,7 +257,9 @@ export function createIntakeClient(opts: {
       }
       if (res.status >= 400) {
         const body = await res.text().catch(() => "")
-        throw new IntakeError(res.status, body || res.statusText)
+        throw new IntakeError(res.status, body || res.statusText, {
+          retryAfterMs: parseRetryAfter(res.headers?.get("retry-after"), Date.now()),
+        })
       }
       const contentType = res.headers.get("content-type") ?? ""
       if (!contentType.includes("json")) {

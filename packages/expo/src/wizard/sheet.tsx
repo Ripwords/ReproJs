@@ -21,7 +21,8 @@ import { PrimaryButton, SecondaryButton, StepIndicator } from "./controls"
 import { theme } from "./theme"
 import { pickFromFiles, pickFromPhotos } from "../capture/file-picker"
 import { SourcePicker, type AttachmentSource } from "./source-picker"
-import { DEFAULT_ATTACHMENT_LIMITS, validateAttachments, type Attachment } from "@reprojs/sdk-utils"
+import { DEFAULT_ATTACHMENT_LIMITS, type Attachment } from "@reprojs/sdk-utils"
+import { validatePicked } from "./attachments"
 
 export interface WizardArgs {
   initialTitle?: string
@@ -93,24 +94,9 @@ export function WizardSheet({
     else if (source === "photos") picked = await pickFromPhotos({ multiple: true })
     if (picked.length === 0) return
 
-    // Validate using a duck-typed candidate shape — RN's Blob polyfill
-    // rejects ArrayBuffer parts, so we cannot synthesise File objects
-    // here. The validator only reads name/size/type from candidates.
-    const result = validateAttachments(
-      picked.map((a) => ({ name: a.filename, size: a.size, type: a.mime })),
-      attachments,
-      DEFAULT_ATTACHMENT_LIMITS,
-    )
-    // Reattach the real picker output onto the validated Attachments. We
-    // pair by index because filenames can collide (two screenshots from
-    // the camera roll often share a name).
-    const accepted = result.accepted.map((a, i) => {
-      const original = picked[i]
-      if (!original) return a
-      return { ...a, blob: original.blob, previewUrl: original.previewUrl }
-    })
+    const { accepted, rejected } = validatePicked(picked, attachments, DEFAULT_ATTACHMENT_LIMITS)
     setAttachments((prev) => [...prev, ...accepted])
-    setAttachmentErrors(result.rejected.map((r) => `${r.filename}: ${r.reason.replace(/-/g, " ")}`))
+    setAttachmentErrors(rejected.map((r) => `${r.filename}: ${r.reason.replace(/-/g, " ")}`))
   }
 
   function handleAttachmentRemove(id: string) {

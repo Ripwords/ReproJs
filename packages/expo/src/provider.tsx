@@ -15,6 +15,7 @@ import { collectSystemInfo } from "./collectors/system-info"
 import { WizardSheet } from "./wizard/sheet"
 import type { ReporterIdentity, ReportIntakeInput } from "@reprojs/shared"
 import { setSingletonHandle, clearSingletonHandle } from "./singleton"
+import { dwellMs } from "./dwell"
 
 interface Props {
   config: ReproConfigInput
@@ -41,9 +42,6 @@ const DISABLED_CONTEXT: ReproInternalContext = {
   queueStatus: () => ({ pending: 0, lastError: null }),
   flushQueue: async () => undefined,
 }
-
-/** Must stay >= the dashboard's INTAKE_MIN_DWELL_MS default (1500). */
-const MIN_DWELL_MS = 1500
 
 function DisabledProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -180,8 +178,12 @@ function ActiveProvider({ config, children }: { config: ReproConfig; children: R
     const appSub = AppState.addEventListener("change", (state) => {
       if (state === "active") runFlush()
     })
-    runFlush()
+    // Cleanup below stops the flusher, and React StrictMode runs setup,
+    // cleanup, setup on the same instance. Without this the second setup got
+    // a flusher that ignored every flush until the app was relaunched.
     const flusher = flusherRef.current
+    flusher.start()
+    runFlush()
     return () => {
       unsubscribe()
       appSub.remove()
@@ -272,9 +274,9 @@ function ActiveProvider({ config, children }: { config: ReproConfig; children: R
     // must clear that default: it previously clamped to 1000, so the very
     // fallback meant to survive clock skew / a null reset produced a value the
     // server could never accept.
-    const dwellStart = wizardOpenedAtRef.current
-    const dwellMs =
-      dwellStart !== null ? Math.max(MIN_DWELL_MS, Date.now() - dwellStart) : MIN_DWELL_MS
+    // It is also capped at the schema's one-day maximum, so a wizard left open
+    // overnight does not turn into a 400 and a discarded report.
+    const dwell = dwellMs(wizardOpenedAtRef.current, Date.now())
     const input: ReportIntakeInput = {
       projectKey: config.projectKey,
       title: res.title,
@@ -291,7 +293,7 @@ function ActiveProvider({ config, children }: { config: ReproConfig; children: R
         systemInfo,
       },
       metadata,
-      _dwellMs: dwellMs,
+      _dwellMs: dwell,
     }
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     // Queue attachment list: screenshot first (if captured), then any

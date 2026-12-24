@@ -20,9 +20,24 @@ export interface QueueItem {
     attachments: QueueItemAttachment[]
     logs?: string
   }
+  /** Sends the server answered with a retryable error. Only these count
+   *  toward `maxAttempts`. */
   attempts: number
   lastErrorAt: string | null
   lastError: string | null
+  /**
+   * Why the last send failed, for the flusher's retry rules. Absent on items
+   * written by older SDK versions, which are treated as "server".
+   *  - "network": never reached the server (offline, timeout).
+   *  - "rate-limited": HTTP 429.
+   *  - "server": any other retryable HTTP error.
+   */
+  lastFailure?: "network" | "rate-limited" | "server"
+  /** Consecutive "network" / "rate-limited" failures. They grow the backoff
+   *  but never use up `maxAttempts`. */
+  transientFailures?: number
+  /** ISO time before which the item must not be sent again. */
+  notBefore?: string | null
 }
 
 interface QueueFile {

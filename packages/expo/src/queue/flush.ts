@@ -1,4 +1,4 @@
-import type { QueueStorage } from "./storage"
+import type { QueueItem, QueueStorage } from "./storage"
 import type { IntakeClient } from "../intake-client"
 
 export interface QueueStatus {
@@ -17,14 +17,58 @@ export interface QueueFlusher {
   /** Cached snapshot, refreshed at the end of every flush. Sync so the
    *  `useRepro()` hook can read it during render. */
   status: () => QueueStatus
-  /** Cancels any scheduled retry. Call on provider unmount. */
+  /** Cancels any scheduled retry and turns `flush` into a no-op. Call on
+   *  provider unmount. */
   stop: () => void
+  /** Undoes `stop`. An effect's setup must call it, because React StrictMode
+   *  runs setup, cleanup, setup on the same flusher instance. */
+  start: () => void
 }
 
 /** Retries before a report is given up on. Deliberately well above the
  *  backoff ladder's length so the last delay repeats for a while — a report
- *  should survive a multi-minute server outage, not a single bad minute. */
+ *  should survive a multi-minute server outage, not a single bad minute.
+ *  Only failures the server answered count; see {@link classifyFailure}. */
 const DEFAULT_MAX_ATTEMPTS = 10
+
+/** A broken or hostile Retry-After must not park a report for days. */
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1000
+
+export type SubmitFailure =
+  /** No retry can fix it: a real 4xx, or a misconfigured intakeUrl. */
+  | { kind: "drop"; status: number }
+  /** Never reached the server (offline, DNS, timeout). Not the report's fault. */
+  | { kind: "network"; status: 0 }
+  /** HTTP 429: the server asked for a pause. Not the report's fault either. */
+  | { kind: "rate-limited"; status: 429; retryAfterMs: number | null }
+  /** A retryable HTTP error. The only kind that counts toward maxAttempts. */
+  | { kind: "server"; status: number }
+
+/** Sort a failed submit into the flusher's four outcomes. */
+export function classifyFailure(err: unknown): SubmitFailure {
+  const e = (typeof err === "object" && err !== null ? err : {}) as {
+    status?: unknown
+    fatal?: unknown
+    retryable?: unknown
+    retryAfterMs?: unknown
+  }
+  const status = typeof e.status === "number" && Number.isFinite(e.status) ? e.status : 0
+  // `fatal` marks a client-side defect no retry can fix (misconfigured
+  // intakeUrl). It is deliberately separate from "status 0", because a plain
+  // network failure while offline also has no status and MUST stay queued.
+  if (e.fatal === true) return { kind: "drop", status }
+  if (status === 429) {
+    const raw = e.retryAfterMs
+    const retryAfterMs =
+      typeof raw === "number" && Number.isFinite(raw) && raw >= 0
+        ? Math.min(raw, MAX_RETRY_AFTER_MS)
+        : null
+    return { kind: "rate-limited", status: 429, retryAfterMs }
+  }
+  if (status < 400) return { kind: "network", status: 0 }
+  const retryable = typeof e.retryable === "boolean" ? e.retryable : status >= 500
+  return retryable ? { kind: "server", status } : { kind: "drop", status }
+}
 
 export function createQueueFlusher(opts: {
   queue: QueueStorage
@@ -43,6 +87,8 @@ export function createQueueFlusher(opts: {
   // Set when flush() is called while a pass is in flight: the user submitted a
   // report mid-upload. Without it that report waited for an unrelated trigger.
   let rerunRequested = false
+  // Whether that mid-flight call came from outside rather than the retry timer.
+  let rerunExternal = false
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | null = null
   let snapshot: QueueStatus = { pending: 0, lastError: null }
@@ -56,13 +102,13 @@ export function createQueueFlusher(opts: {
 
   /** Schedule the next sweep for the soonest-due pending item. One timer for
    *  the whole queue — per-item timers would stampede the server on wake. */
-  function scheduleRetry(attemptsOfPending: number[]) {
-    if (stopped || attemptsOfPending.length === 0) return
-    const delay = Math.min(...attemptsOfPending.map(backoffFor))
+  function scheduleRetry(dueTimes: number[]) {
+    if (stopped || dueTimes.length === 0) return
+    const delay = Math.max(0, Math.min(...dueTimes) - Date.now())
     clearTimer()
     timer = setTimeout(() => {
       timer = null
-      void flush()
+      void run(false)
     }, delay)
     // Never hold the RN event loop open on this timer's account.
     ;(timer as unknown as { unref?: () => void }).unref?.()
@@ -70,39 +116,55 @@ export function createQueueFlusher(opts: {
 
   interface PassResult {
     lastError: string | null
-    /** Attempt counts of items that failed retryably and are still queued. */
-    retryableAttempts: number[]
+    /** Earliest next-send time of every item that failed and is still queued. */
+    dueTimes: number[]
   }
 
-  function backoffFor(attempts: number): number {
-    return ladder[Math.min(attempts, ladder.length - 1)] ?? ladder.at(-1) ?? 0
+  function backoffFor(step: number): number {
+    return ladder[Math.min(step, ladder.length - 1)] ?? ladder.at(-1) ?? 0
   }
 
-  /** True while an item that failed is still inside its backoff window. */
-  function inBackoff(item: { attempts: number; lastErrorAt: string | null }, now: number) {
-    if (item.lastErrorAt === null) return false
+  // No wait the flusher hands out is longer than this. Used to cap a stored
+  // `notBefore`, so a device clock that was moved backwards cannot leave a
+  // report waiting for a time that is now days away.
+  const longestWait = Math.max(MAX_RETRY_AFTER_MS, ...ladder)
+
+  /** When a failed item may be sent again; null if it never failed. */
+  function dueAt(item: QueueItem, now: number): number | null {
+    if (item.notBefore) {
+      const t = Date.parse(item.notBefore)
+      if (!Number.isNaN(t)) return Math.min(t, now + longestWait)
+    }
+    // Items written before `notBefore` existed.
+    if (item.lastErrorAt === null) return null
     const failedAt = Date.parse(item.lastErrorAt)
-    if (Number.isNaN(failedAt)) return false
-    return failedAt + backoffFor(item.attempts) > now
+    if (Number.isNaN(failedAt)) return null
+    return failedAt + backoffFor(item.attempts)
   }
 
   /**
-   * One sweep over everything currently queued. With `respectBackoff` an item
-   * that failed recently is left alone until its backoff has elapsed; the
-   * rerun pass uses this, because it exists for the report enqueued mid-flight
-   * and must not re-send (and burn an attempt of) a report that just failed.
+   * One sweep over everything currently queued. An item that failed recently
+   * is left alone until its backoff has elapsed, so a trigger (foreground,
+   * connectivity, a new report) cannot re-send it early and burn an attempt.
+   *
+   * `retryOfflineNow` is the one exception, used by outside triggers: an item
+   * whose last failure never reached the server is sent regardless. That is
+   * what makes "back online" deliver straight away, and it costs nothing —
+   * those failures do not count toward maxAttempts.
    */
-  async function flushOnce(respectBackoff: boolean): Promise<PassResult> {
+  async function flushOnce(retryOfflineNow: boolean): Promise<PassResult> {
     let lastError: string | null = null
-    const retryableAttempts: number[] = []
+    const dueTimes: number[] = []
     const items = await opts.queue.all()
     const now = Date.now()
     // eslint-disable-next-line no-await-in-loop
     for (const item of items) {
-      if (respectBackoff && inBackoff(item, now)) {
+      const due = dueAt(item, now)
+      const skipWait = retryOfflineNow && item.lastFailure === "network"
+      if (due !== null && due > now && !skipWait) {
         // Still pending, still owed a retry: keep it in the timer's input and
         // keep its error visible in the status snapshot.
-        retryableAttempts.push(item.attempts)
+        dueTimes.push(due)
         lastError ??= item.lastError
         continue
       }
@@ -124,59 +186,76 @@ export function createQueueFlusher(opts: {
         // eslint-disable-next-line no-await-in-loop
         await opts.queue.remove(item.id)
       } catch (err) {
-        const status = (err as { status?: number }).status ?? 0
-        // `fatal` marks a client-side defect no retry can fix (misconfigured
-        // intakeUrl). It is deliberately separate from "status 0", because a
-        // plain network failure while offline also has no status and MUST
-        // stay retryable — that is what the queue is for.
-        const fatal = (err as { fatal?: boolean }).fatal === true
-        const retryable = fatal
-          ? false
-          : ((err as { retryable?: boolean }).retryable ?? status >= 500)
-        const message = (err as Error).message
-        const nonRetryableClientError = fatal || (!retryable && status >= 400 && status !== 429)
-        const attempts = item.attempts + 1
-        const exhausted = attempts >= maxAttempts
+        const failure = classifyFailure(err)
+        const message = err instanceof Error ? err.message : String(err)
 
-        if (nonRetryableClientError || exhausted) {
+        if (failure.kind === "drop") {
           // eslint-disable-next-line no-await-in-loop
           await opts.queue.remove(item.id)
-          lastError = nonRetryableClientError
-            ? `report dropped (HTTP ${status}): ${message}`
-            : `report dropped after ${attempts} attempts: ${message}`
-          opts.onDrop?.({ id: item.id, status, message })
-        } else {
-          lastError = message
-          retryableAttempts.push(attempts)
-          // eslint-disable-next-line no-await-in-loop
-          await opts.queue.update(item.id, {
-            attempts,
-            lastError,
-            lastErrorAt: new Date().toISOString(),
-          })
+          lastError = `report dropped (HTTP ${failure.status}): ${message}`
+          opts.onDrop?.({ id: item.id, status: failure.status, message })
+          continue
         }
+
+        // Being offline or rate limited says nothing about the report, so
+        // neither uses up an attempt: a phone left offline overnight must
+        // still deliver in the morning. They only grow the backoff.
+        const counts = failure.kind === "server"
+        const attempts = counts ? item.attempts + 1 : item.attempts
+        if (counts && attempts >= maxAttempts) {
+          // eslint-disable-next-line no-await-in-loop
+          await opts.queue.remove(item.id)
+          lastError = `report dropped after ${attempts} attempts: ${message}`
+          opts.onDrop?.({ id: item.id, status: failure.status, message })
+          continue
+        }
+
+        const transientFailures = counts ? 0 : (item.transientFailures ?? 0) + 1
+        const failedAt = Date.now()
+        const wait =
+          failure.kind === "rate-limited" && failure.retryAfterMs !== null
+            ? failure.retryAfterMs
+            : backoffFor(counts ? attempts : transientFailures)
+        lastError = message
+        dueTimes.push(failedAt + wait)
+        // eslint-disable-next-line no-await-in-loop
+        await opts.queue.update(item.id, {
+          attempts,
+          lastError,
+          lastErrorAt: new Date(failedAt).toISOString(),
+          lastFailure: failure.kind,
+          transientFailures,
+          notBefore: new Date(failedAt + wait).toISOString(),
+        })
       }
     }
-    return { lastError, retryableAttempts }
+    return { lastError, dueTimes }
   }
 
-  async function flush() {
+  /** `external` is true for calls from outside (app foregrounded, back
+   *  online, report submitted) and false for the flusher's own retry timer. */
+  async function run(external: boolean) {
     if (stopped) return
     if (running) {
       rerunRequested = true
+      rerunExternal ||= external
       return
     }
     running = true
     clearTimer()
-    let result: PassResult = { lastError: null, retryableAttempts: [] }
+    let result: PassResult = { lastError: null, dueTimes: [] }
     try {
-      let rerun = false
+      let retryOfflineNow = external
       do {
         rerunRequested = false
+        rerunExternal = false
         // eslint-disable-next-line no-await-in-loop -- passes are sequential by definition
-        result = await flushOnce(rerun)
+        result = await flushOnce(retryOfflineNow)
         if (stopped) break
-        rerun = true
+        // A rerun asked for from outside (typically "back online" landing
+        // while a pass was still timing out) gets the same treatment as any
+        // other outside trigger.
+        retryOfflineNow = rerunExternal
       } while (rerunRequested)
     } finally {
       // Always release the lock, even when a pass throws (storage failure):
@@ -189,16 +268,19 @@ export function createQueueFlusher(opts: {
         pending: remaining?.length ?? snapshot.pending,
         lastError: result.lastError,
       }
-      scheduleRetry(result.retryableAttempts)
+      scheduleRetry(result.dueTimes)
     }
   }
 
   return {
-    flush,
+    flush: () => run(true),
     status: () => snapshot,
     stop: () => {
       stopped = true
       clearTimer()
+    },
+    start: () => {
+      stopped = false
     },
   }
 }

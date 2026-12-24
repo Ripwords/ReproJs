@@ -27,7 +27,11 @@ export interface ReproConfigInput {
     maxReports?: number
     maxBytes?: number
     backoffMs?: number[]
-    /** Retries before a report is given up on and `onDrop` fires. */
+    /**
+     * Sends the server may refuse with a retryable error (5xx) before the
+     * report is given up on. Being offline, timing out or being rate limited
+     * (429) never counts: those reports stay queued until they are sent.
+     */
     maxAttempts?: number
     /** Abort one upload attempt after this many milliseconds. Default 60 000. */
     submitTimeoutMs?: number

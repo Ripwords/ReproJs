@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { createIntakeClient } from "./intake-client"
+import { createIntakeClient, parseRetryAfter } from "./intake-client"
 
 test("POSTs to intakeUrl/reports with multipart body and Idempotency-Key header", async () => {
   let capturedUrl = ""
@@ -377,4 +377,63 @@ test("RN fetch path: a failing existence check does not block the attachment", a
     ],
   })
   expect(parts.find(([k]) => k === "screenshot")).toBeDefined()
+})
+
+// ── Retry-After ─────────────────────────────────────────────────────────────
+// The intake API answers 429 with `Retry-After: <seconds>`. The client used to
+// throw it away, so the queue retried on its own short ladder and was refused
+// again.
+const NOW = Date.parse("2026-01-01T00:00:00Z")
+
+test("parseRetryAfter reads whole seconds", () => {
+  expect(parseRetryAfter("120", NOW)).toBe(120_000)
+  expect(parseRetryAfter(" 7 ", NOW)).toBe(7000)
+  expect(parseRetryAfter("0", NOW)).toBe(0)
+})
+
+test("parseRetryAfter reads an HTTP date relative to now", () => {
+  expect(parseRetryAfter("Thu, 01 Jan 2026 00:00:30 GMT", NOW)).toBe(30_000)
+  // A date already in the past means "go ahead", not a negative wait.
+  expect(parseRetryAfter("Wed, 31 Dec 2025 23:59:00 GMT", NOW)).toBe(0)
+})
+
+test("parseRetryAfter returns null for anything it cannot read", () => {
+  expect(parseRetryAfter(null, NOW)).toBeNull()
+  expect(parseRetryAfter("", NOW)).toBeNull()
+  expect(parseRetryAfter("soon", NOW)).toBeNull()
+  expect(parseRetryAfter("-5", NOW)).toBeNull()
+  // Not a date either: must not be read as 1.5 s or as the year 1.
+  expect(parseRetryAfter("1.5", NOW)).toBeNull()
+})
+
+test("a 429 carries the server's Retry-After and stays retryable", async () => {
+  const mockFetch = (async () =>
+    new Response("slow down", {
+      status: 429,
+      headers: { "retry-after": "42" },
+    })) as unknown as typeof fetch
+  const client = createIntakeClient({
+    intakeUrl: "https://ex.com/api/intake",
+    fetchImpl: mockFetch,
+  })
+  const err = await client
+    .submit({ idempotencyKey: "k", input: { title: "t" } as never, attachments: [] })
+    .then(() => null)
+    .catch((e: unknown) => e as { status: number; retryable: boolean; retryAfterMs: number | null })
+  expect(err?.status).toBe(429)
+  expect(err?.retryable).toBe(true)
+  expect(err?.retryAfterMs).toBe(42_000)
+})
+
+test("an error without Retry-After has no retryAfterMs", async () => {
+  const mockFetch = (async () => new Response("boom", { status: 503 })) as unknown as typeof fetch
+  const client = createIntakeClient({
+    intakeUrl: "https://ex.com/api/intake",
+    fetchImpl: mockFetch,
+  })
+  const err = await client
+    .submit({ idempotencyKey: "k", input: { title: "t" } as never, attachments: [] })
+    .then(() => null)
+    .catch((e: unknown) => e as { retryAfterMs: number | null })
+  expect(err?.retryAfterMs).toBeNull()
 })
