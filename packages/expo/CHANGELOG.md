@@ -1,5 +1,24 @@
 # Changelog
 
+## expo-v0.3.9
+
+[compare changes](https://github.com/Ripwords/ReproJs/compare/expo-v0.3.8...expo-v0.3.9)
+
+### 🚀 Enhancements
+
+- **api:** Per-project stats endpoint for the projects grid ([01757bf](https://github.com/Ripwords/ReproJs/commit/01757bf))
+- **api:** Thread endpoint for reports sharing a GitHub issue ([cd536b6](https://github.com/Ripwords/ReproJs/commit/cd536b6))
+
+### 🩹 Fixes
+
+- **sdk:** Close masking gaps, keep replays playable and stop duplicate reports ([19d24b2](https://github.com/Ripwords/ReproJs/commit/19d24b2))
+- **expo:** Keep offline reports, upload the right file and redact network logs ([9e98e40](https://github.com/Ripwords/ReproJs/commit/9e98e40))
+- **expo:** Redact credentials and fragment params fully ([0118d07](https://github.com/Ripwords/ReproJs/commit/0118d07))
+
+### ❤️ Contributors
+
+- JJ ([@Ripwords](https://github.com/Ripwords))
+
 ## expo-v0.3.8
 
 [compare changes](https://github.com/Ripwords/ReproJs/compare/expo-v0.3.7...expo-v0.3.8)

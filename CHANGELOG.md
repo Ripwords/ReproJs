@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.7.8
+
+[compare changes](https://github.com/Ripwords/ReproJs/compare/v0.7.7...v0.7.8)
+
+### 🚀 Enhancements
+
+- **dashboard:** Clearer user, member and invitation management ([f72d065](https://github.com/Ripwords/ReproJs/commit/f72d065))
+
+### 🩹 Fixes
+
+- **dashboard:** Show gallery and uploaded images in GitHub issues ([ade666e](https://github.com/Ripwords/ReproJs/commit/ade666e))
+- **dashboard:** Keep GitHub sync correct for bulk edits, repo changes and suspends ([00833b5](https://github.com/Ripwords/ReproJs/commit/00833b5))
+- **dashboard:** Close cross-project and deleted-project access gaps ([d67e3ad](https://github.com/Ripwords/ReproJs/commit/d67e3ad))
+- **dashboard:** Tighten server input checks ([5ebabf9](https://github.com/Ripwords/ReproJs/commit/5ebabf9))
+- **dashboard:** Make the app shell usable on phone screens ([a9c6b9c](https://github.com/Ripwords/ReproJs/commit/a9c6b9c))
+- **dashboard:** Correct inbox counts, filters and report page state ([03fc57f](https://github.com/Ripwords/ReproJs/commit/03fc57f))
+- **sdk:** Close masking gaps, keep replays playable and stop duplicate reports ([19d24b2](https://github.com/Ripwords/ReproJs/commit/19d24b2))
+- **dashboard:** Stop hidden mentions and dead-project image links ([6a57c9b](https://github.com/Ripwords/ReproJs/commit/6a57c9b))
+
+### ❤️ Contributors
+
+- JJ ([@Ripwords](https://github.com/Ripwords))
+
 ## v0.7.7
 
 [compare changes](https://github.com/Ripwords/ReproJs/compare/v0.7.6...v0.7.7)

@@ -1,5 +1,23 @@
 # Changelog
 
+## extension-v0.2.6
+
+[compare changes](https://github.com/Ripwords/ReproJs/compare/extension-v0.2.5...extension-v0.2.6)
+
+### 🚀 Enhancements
+
+- **api:** Per-project stats endpoint for the projects grid ([01757bf](https://github.com/Ripwords/ReproJs/commit/01757bf))
+- **api:** Thread endpoint for reports sharing a GitHub issue ([cd536b6](https://github.com/Ripwords/ReproJs/commit/cd536b6))
+
+### 🩹 Fixes
+
+- **sdk:** Close masking gaps, keep replays playable and stop duplicate reports ([19d24b2](https://github.com/Ripwords/ReproJs/commit/19d24b2))
+- **extension:** Proxy only intake requests and reject bad endpoints ([344ceee](https://github.com/Ripwords/ReproJs/commit/344ceee))
+
+### ❤️ Contributors
+
+- JJ ([@Ripwords](https://github.com/Ripwords))
+
 ## extension-v0.2.5
 
 [compare changes](https://github.com/Ripwords/ReproJs/compare/extension-v0.2.4...extension-v0.2.5)
