@@ -5,6 +5,12 @@ interface TokenInput {
   projectId: string
   reportId: string
   kind: string
+  /**
+   * When set, the token is bound to this one attachment row instead of to a
+   * kind. Used for gallery media and uploaded images, where a report can hold
+   * several rows of the same kind.
+   */
+  attachmentId?: string
   expiresAt: number // UNIX seconds
 }
 
@@ -13,6 +19,11 @@ interface VerifyInput extends TokenInput {
 }
 
 function canonicalPayload(p: Omit<TokenInput, "secret">): string {
+  // The "id" segment can never collide with a kind-scoped payload that is
+  // also servable: no attachment kind is called "id:<uuid>".
+  if (p.attachmentId !== undefined) {
+    return `${p.projectId}:${p.reportId}:id:${p.attachmentId}:${p.expiresAt}`
+  }
   return `${p.projectId}:${p.reportId}:${p.kind}:${p.expiresAt}`
 }
 
@@ -53,6 +64,7 @@ export function buildSignedAttachmentUrl(params: {
   projectId: string
   reportId: string
   kind: string
+  attachmentId?: string
   secret: string
   ttlSeconds: number
 }): string {
@@ -62,8 +74,12 @@ export function buildSignedAttachmentUrl(params: {
     projectId: params.projectId,
     reportId: params.reportId,
     kind: params.kind,
+    attachmentId: params.attachmentId,
     expiresAt,
   })
   const path = `/api/projects/${params.projectId}/reports/${params.reportId}/attachment`
+  if (params.attachmentId !== undefined) {
+    return `${params.baseUrl}${path}?id=${encodeURIComponent(params.attachmentId)}&token=${token}&expires=${expiresAt}`
+  }
   return `${params.baseUrl}${path}?kind=${encodeURIComponent(params.kind)}&token=${token}&expires=${expiresAt}`
 }

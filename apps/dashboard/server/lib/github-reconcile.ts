@@ -20,7 +20,11 @@ import { env, getCommentSigningSecret } from "./env"
 import {
   buildIssueBody,
   GITHUB_EMBED_SCREENSHOT_TTL_SECONDS,
+  isEmbeddableImage,
+  MAX_EMBEDDED_IMAGES,
+  type IssueImage,
   labelsFor,
+  neutralizeUntrusted,
   reportMarker,
 } from "./github-helpers"
 import { getGithubClient, __hasClientOverride } from "./github"
@@ -32,6 +36,7 @@ import {
   reportAssignees,
   reportAttachments,
   reportComments,
+  reportEvents,
   reports,
   reportSyncJobs,
   userIdentities,
@@ -308,6 +313,27 @@ interface ExtendedClient {
 // production reconcile stays readable. They're only reached when a test
 // has installed a facade-only mock via __setClientOverride().
 import { buildNoopOctokitShim, buildFacadeRoutingOctokitShim } from "./github-reconcile-test-shims"
+
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+/**
+ * Issue numbers a manager deliberately unlinked this report from (recorded
+ * by unlinkReportFromGithubIssue as `github_unlinked` events). The old issue
+ * body still carries the report marker, so the marker search would find it
+ * again; "Create issue" after an unlink must open a NEW issue instead.
+ */
+async function loadUnlinkedIssueNumbers(tx: DbTransaction, reportId: string): Promise<Set<number>> {
+  const rows = await tx
+    .select({ payload: reportEvents.payload })
+    .from(reportEvents)
+    .where(and(eq(reportEvents.reportId, reportId), eq(reportEvents.kind, "github_unlinked")))
+  const numbers = new Set<number>()
+  for (const row of rows) {
+    const n = (row.payload as { number?: unknown } | null)?.number
+    if (typeof n === "number") numbers.add(n)
+  }
+  return numbers
+}
 
 // --- Comment reconcilers ---
 
@@ -621,7 +647,9 @@ async function postAttachComment(
     }
     // A new issue carries the report title as its own title; a comment has
     // no title, so lead with it — the issue may collect several reports.
-    const commentBody = `### ${report.title}\n\n${body}`
+    // The title is reporter-supplied and lands in a comment, where an
+    // @-mention would notify people — neutralise it like the body text.
+    const commentBody = `### ${neutralizeUntrusted(report.title)}\n\n${body}`
     const created = await createIssueComment(
       octokit,
       gi.repoOwner,
@@ -680,9 +708,15 @@ export async function reconcileReport(reportId: string): Promise<void> {
       id: reportAttachments.id,
       kind: reportAttachments.kind,
       storageKey: reportAttachments.storageKey,
+      contentType: reportAttachments.contentType,
+      sizeBytes: reportAttachments.sizeBytes,
+      filename: reportAttachments.filename,
     })
     .from(reportAttachments)
     .where(eq(reportAttachments.reportId, report.id))
+    // Stable order so a retry renders the same body: gallery media before
+    // uploaded files, each in the order the reporter added them.
+    .orderBy(reportAttachments.kind, reportAttachments.storageKey)
 
   const hasScreenshot = attachmentRows.some(
     (a) => a.kind === "screenshot" || a.kind === "annotated-screenshot",
@@ -702,6 +736,26 @@ export async function reconcileReport(reportId: string): Promise<void> {
         ttlSeconds: GITHUB_EMBED_SCREENSHOT_TTL_SECONDS,
       })
     : null
+
+  // Newer SDKs send pictures as gallery "media" or uploaded "user-file" rows
+  // instead of the single "screenshot" row, so embed those too. Each gets a
+  // link signed for that one attachment.
+  const extraRows = attachmentRows.filter((a) => a.kind === "media" || a.kind === "user-file")
+  const imageRows = extraRows.filter(isEmbeddableImage).slice(0, MAX_EMBEDDED_IMAGES)
+  const images: IssueImage[] = imageRows.map((a) => ({
+    url: buildSignedAttachmentUrl({
+      baseUrl: env.BETTER_AUTH_URL,
+      projectId: report.projectId,
+      reportId: report.id,
+      kind: a.kind,
+      attachmentId: a.id,
+      secret: env.ATTACHMENT_URL_SECRET,
+      ttlSeconds: GITHUB_EMBED_SCREENSHOT_TTL_SECONDS,
+    }),
+    label: a.filename ?? "Attachment",
+    sizeBytes: a.sizeBytes,
+  }))
+  const otherAttachmentCount = extraRows.length - imageRows.length
 
   let logs: LogsAttachment | null = null
   if (logsRow) {
@@ -723,6 +777,8 @@ export async function reconcileReport(reportId: string): Promise<void> {
     reporterEmail: ctx.reporter?.email ?? null,
     createdAt: report.createdAt,
     screenshotUrl,
+    images,
+    otherAttachmentCount,
     dashboardUrl: `${env.BETTER_AUTH_URL}/projects/${report.projectId}/reports/${report.id}`,
     systemInfo: ctx.systemInfo,
     metadata: ctx.metadata,
@@ -760,11 +816,17 @@ export async function reconcileReport(reportId: string): Promise<void> {
       // Idempotency guard: a previous attempt may have created the issue on
       // GitHub but crashed before persisting the linkage back to our DB.
       // Search for an issue containing our marker before creating a fresh one.
-      const existing = await client.findIssueByMarker({
+      const markerHit = await client.findIssueByMarker({
         owner: gi.repoOwner,
         repo: gi.repoName,
         marker: reportMarker(report.id),
       })
+      // A hit on an issue the report was unlinked from on purpose is not a
+      // half-created issue — adopting it would silently undo the unlink.
+      const existing =
+        markerHit !== null && (await loadUnlinkedIssueNumbers(tx, report.id)).has(markerHit.number)
+          ? null
+          : markerHit
       const ref =
         existing ??
         (await client.createIssue({
@@ -793,6 +855,20 @@ export async function reconcileReport(reportId: string): Promise<void> {
         .returning({ id: reports.id })
       if (updated.length === 0) {
         return { lost: true as const, number: ref.number, existed: existing !== null }
+      }
+      // The issue we just opened carries the project's default assignees.
+      // Record them as this report's assignees in the same transaction as
+      // the link; otherwise, if GitHub's `assigned` webhook is missed, the
+      // next reconcile sees "no assignees wanted" and strips them from the
+      // issue. Only for an issue we created — an adopted one keeps whatever
+      // it has. The webhook, when it does arrive, replaces these rows with
+      // the full ones (user id + avatar).
+      const seedLogins = existing === null ? [...new Set(gi.defaultAssignees)] : []
+      if (seedLogins.length > 0) {
+        await tx
+          .insert(reportAssignees)
+          .values(seedLogins.map((login) => ({ reportId: report.id, githubLogin: login })))
+          .onConflictDoNothing()
       }
       return { number: ref.number, linkedByUs: true as const, existed: existing !== null }
     })

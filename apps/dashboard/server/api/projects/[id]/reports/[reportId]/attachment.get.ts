@@ -13,6 +13,9 @@ import { getAttachmentVerifySecrets } from "../../../../../lib/env"
 import { requireProjectRole } from "../../../../../lib/permissions"
 import { getStorage } from "../../../../../lib/storage"
 import { verifyAttachmentTokenAny } from "../../../../../lib/signed-attachment-url"
+import { isEmbeddableImage } from "../../../../../lib/github-helpers"
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export default defineEventHandler(async (event) => {
   const projectId = getRouterParam(event, "id")
@@ -25,6 +28,11 @@ export default defineEventHandler(async (event) => {
   const kindRaw = q.kind
   const kind = typeof kindRaw === "string" ? kindRaw : "screenshot"
   const idRaw = q.id
+  // A token minted for one attachment row (?id=) is checked against that id;
+  // a token minted for a kind is checked against the kind. Neither verifies
+  // as the other, so a kind token can never be replayed with ?id= to read a
+  // different attachment of the same report.
+  const tokenAttachmentId = typeof idRaw === "string" ? idRaw : undefined
 
   // Signed-token fast path: used by GitHub-embedded screenshot URLs, no session.
   const tokenRaw = q.token
@@ -40,6 +48,7 @@ export default defineEventHandler(async (event) => {
       projectId,
       reportId,
       kind,
+      attachmentId: tokenAttachmentId,
       expiresAt,
       token: tokenRaw as string,
     })
@@ -50,15 +59,13 @@ export default defineEventHandler(async (event) => {
     await requireProjectRole(event, projectId, "viewer")
   }
 
-  // ?id=<uuid> path: fetch any attachment row directly by primary key.
-  // Used for user-file attachments which may have any content type.
-  // Tokens are scoped by (project, report, kind, expiry) — they MUST NOT be
-  // combined with ?id=<uuid> to fetch arbitrary attachments by primary key,
-  // or a token minted for one kind could be replayed against any attachment
-  // in the same report.
+  // ?id=<uuid> path: fetch one attachment row by primary key. Session users
+  // may fetch any row of the report. A token only reaches this path when it
+  // was minted for exactly this id (see above), and is further limited to
+  // images below.
   if (typeof idRaw === "string") {
-    if (usedToken) {
-      throw createError({ statusCode: 401, statusMessage: "Token cannot be used with ?id=" })
+    if (!UUID_RE.test(idRaw)) {
+      throw createError({ statusCode: 404, statusMessage: "Attachment not found" })
     }
     const [row] = await db
       .select({
@@ -80,6 +87,12 @@ export default defineEventHandler(async (event) => {
 
     if (!row) throw createError({ statusCode: 404, statusMessage: "Attachment not found" })
 
+    // Token links exist only to embed pictures in GitHub issues. Never let
+    // one serve a video, replay, log bundle or arbitrary uploaded file.
+    if (usedToken && !isEmbeddableImage(row)) {
+      throw createError({ statusCode: 404, statusMessage: "Attachment not found" })
+    }
+
     const storage = await getStorage()
     const { bytes } = await storage.get(row.storageKey)
 
@@ -96,7 +109,9 @@ export default defineEventHandler(async (event) => {
     setHeader(event, "Content-Type", safeType)
     setHeader(event, "X-Content-Type-Options", "nosniff")
     setHeader(event, "Content-Security-Policy", "default-src 'none'; img-src 'self' data:; sandbox")
-    setHeader(event, "Cache-Control", "private, max-age=3600")
+    // Same caching split as the kind path below: token links are fetched by
+    // GitHub's image proxy, session responses stay private.
+    setHeader(event, "Cache-Control", usedToken ? "public, max-age=86400" : "private, max-age=3600")
     if (row.filename) {
       // Strip CR/LF in addition to escaping double-quotes; defense-in-depth
       // against header injection. sanitizeFilename already strips control
