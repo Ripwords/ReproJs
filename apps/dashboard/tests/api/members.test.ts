@@ -111,4 +111,46 @@ describe("project members API", () => {
     })
     expect(status).toBe(409)
   })
+
+  test("adding a member matches the email case-insensitively", async () => {
+    await createUser("owner@example.com", "admin")
+    const bobId = await createUser("bob@acme.com", "member")
+    const ownerCookie = await signIn("owner@example.com")
+
+    const { body: project } = await apiFetch<ProjectDTO>("/api/projects", {
+      method: "POST",
+      headers: { cookie: ownerCookie },
+      body: JSON.stringify({ name: "Case Project" }),
+    })
+    const projectId = (project as ProjectDTO).id
+    const add = (email: string) =>
+      apiFetch<ProjectMemberDTO>(`/api/projects/${projectId}/members`, {
+        method: "POST",
+        headers: { cookie: ownerCookie },
+        body: JSON.stringify({ email, role: "manager" }),
+      })
+
+    // Typed the way a human types it — used to 404 "User not found".
+    const added = await add("Bob@Acme.com")
+    expect(added.status).toBe(200)
+    expect(added.body.userId).toBe(bobId)
+    expect(added.body.email).toBe("bob@acme.com")
+
+    // Another casing resolves to the same user, so it is a duplicate, not a
+    // second membership.
+    expect((await add("BOB@ACME.COM")).status).toBe(409)
+
+    const { body: members } = await apiFetch<ProjectMemberDTO[]>(
+      `/api/projects/${projectId}/members`,
+      { headers: { cookie: ownerCookie } },
+    )
+    expect(members.map((m) => [m.email, m.role])).toEqual([["bob@acme.com", "manager"]])
+
+    // Bob really got access.
+    const bobCookie = await signIn("bob@acme.com")
+    const bobView = await apiFetch(`/api/projects/${projectId}/reports`, {
+      headers: { cookie: bobCookie },
+    })
+    expect(bobView.status).toBe(200)
+  })
 })

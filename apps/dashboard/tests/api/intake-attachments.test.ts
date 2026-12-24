@@ -124,6 +124,39 @@ describe("POST /api/intake/reports — user attachments", () => {
     expect(res.status).toBe(415)
   })
 
+  /* eslint-disable no-await-in-loop -- requests must run one after another: each asserts on shared DB state */
+  test("rejects blocked extensions that only appear after the filename is sanitised", async () => {
+    // Innocent mime on purpose: only the extension check can catch these.
+    // Each name dodges a raw `.endsWith(".exe")` but is stored as an
+    // executable name once spaces / ".." / control bytes are stripped.
+    const disguised = ["evil.exe ", "evil.e..xe", "EVIL.B..AT", "run.s h", "evil.exe."]
+    for (const name of disguised) {
+      const { res, reportId } = await postReportWithFiles([
+        { name: "notes.txt", type: "text/plain", bytes: new Uint8Array([1, 2, 3]) },
+        { name, type: "application/octet-stream", bytes: new Uint8Array([77, 90]) },
+      ])
+      expect({ name, status: res.status }).toEqual({ name, status: 415 })
+      expect(reportId).toBeNull()
+    }
+    // The whole intake is rejected: no report row, so no attachment rows
+    // either — not even for the harmless sibling file.
+    expect(await db.select().from(reportAttachments)).toHaveLength(0)
+
+    // A name that merely contains the letters is still accepted and stored.
+    const { res, reportId } = await postReportWithFiles([
+      { name: "exe notes.txt", type: "text/plain", bytes: new Uint8Array([1, 2, 3]) },
+    ])
+    expect(res.status).toBe(201)
+    const rows = await db
+      .select()
+      .from(reportAttachments)
+      .where(eq(reportAttachments.reportId, reportId ?? ""))
+    expect(rows.filter((r) => r.kind === "user-file").map((r) => r.filename)).toEqual([
+      "exenotes.txt",
+    ])
+  })
+  /* eslint-enable no-await-in-loop */
+
   test("sanitizes filenames", async () => {
     const { res, reportId } = await postReportWithFiles([
       { name: "../../etc/passwd", type: "text/plain", bytes: new Uint8Array([1, 2, 3]) },

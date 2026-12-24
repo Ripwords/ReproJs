@@ -11,7 +11,10 @@ export default defineEventHandler(async (event) => {
   await requireProjectRole(event, id, "owner")
   const body = await readValidatedBody(event, (b: unknown) => AddProjectMemberInput.parse(b))
 
-  const [targetUser] = await db.select().from(user).where(eq(user.email, body.email))
+  // Emails are stored lowercase; match the invite paths so "Bob@Acme.com"
+  // finds bob@acme.com.
+  const email = body.email.trim().toLowerCase()
+  const [targetUser] = await db.select().from(user).where(eq(user.email, email))
   if (!targetUser) {
     throw createError({ statusCode: 404, statusMessage: "User not found" })
   }

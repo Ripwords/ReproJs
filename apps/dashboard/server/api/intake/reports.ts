@@ -331,9 +331,16 @@ export default defineEventHandler(async (event) => {
       }
       const mime = part.type ?? "application/octet-stream"
       const lower = (part.filename ?? "").toLowerCase()
+      // Check the name we will actually store too: sanitizeFilename() strips
+      // spaces, ".." and control bytes, so "evil.exe " or "evil.e..xe" passes
+      // the raw check and is then saved as "evil.exe". Trailing dots are
+      // ignored for the same reason (Windows drops them on save).
+      const storedLower = sanitizeFilename(part.filename ?? "")
+        .toLowerCase()
+        .replace(/\.+$/, "")
       if (
         DENIED_USER_FILE_MIMES.has(mime) ||
-        DENIED_USER_FILE_EXTS.some((ext) => lower.endsWith(ext))
+        DENIED_USER_FILE_EXTS.some((ext) => lower.endsWith(ext) || storedLower.endsWith(ext))
       ) {
         throw createError({
           statusCode: 415,

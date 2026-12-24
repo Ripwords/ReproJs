@@ -20,6 +20,9 @@ interface Bucket {
 }
 
 const WINDOW_MS = 60_000
+// Drop idle buckets once every this many take() calls, so keys that never
+// come back (one-off IPs) don't pile up for the life of the process.
+const SWEEP_EVERY_N_TAKES = 1000
 
 /**
  * In-process token-bucket limiter. Lost on restart; per-worker under cluster.
@@ -42,9 +45,16 @@ export function createInProcessRateLimiter(opts: RateLimiterOptions): RateLimite
     }
   }
 
+  let takesSinceSweep = 0
+
   return {
     async take(key: string): Promise<TakeResult> {
       const t = now()
+      takesSinceSweep += 1
+      if (takesSinceSweep >= SWEEP_EVERY_N_TAKES) {
+        takesSinceSweep = 0
+        sweep()
+      }
       let b = buckets.get(key)
       if (!b) {
         b = { tokens: perMinute - 1, lastRefillMs: t }
