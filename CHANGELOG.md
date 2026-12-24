@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.9
+
+[compare changes](https://github.com/Ripwords/ReproJs/compare/v0.7.8...v0.7.9)
+
+### 🩹 Fixes
+
+- **dashboard:** Defuse mentions after fake links and unterminated character references ([a558a03](https://github.com/Ripwords/ReproJs/commit/a558a03))
+
+### ❤️ Contributors
+
+- JJ ([@Ripwords](https://github.com/Ripwords))
+
 ## v0.7.8
 
 [compare changes](https://github.com/Ripwords/ReproJs/compare/v0.7.7...v0.7.8)
