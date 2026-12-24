@@ -2,9 +2,10 @@
 // Must be self-contained — no imports — because executeScript serializes the
 // function to a string before evaluating it inside the tab.
 //
-// Monkey-patches window.fetch so that any request whose URL starts with the
-// extension's configured intake endpoint is routed through the extension
-// service worker instead of going out from the page context. This sidesteps
+// Monkey-patches window.fetch so that any request to the intake API
+// (/api/intake/*) on the extension's configured intake origin is routed
+// through the extension service worker instead of going out from the page
+// context. Every other request goes to the page's own fetch untouched. This sidesteps
 // the page's Content-Security-Policy `connect-src`, which would otherwise
 // refuse the SDK's report POST on CSP-strict apps.
 //
@@ -137,15 +138,23 @@ export function installFetchProxy(
     init?: RequestInit,
   ): Promise<Response> {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-    let targetUrl: string
+    let target: URL
     try {
-      targetUrl = new URL(rawUrl, location.href).href
+      target = new URL(rawUrl, location.href)
     } catch {
       return originalFetch(input, init)
     }
-    if (!targetUrl.startsWith(endpointOrigin)) {
+    // Proxy only what the service worker will accept: the exact intake origin
+    // and a path under /api/intake/ (same two checks as proxy-handler.ts).
+    // Compare parsed origins, never string prefixes — "http://localhost:3000"
+    // is a prefix of "http://localhost:30000" and of
+    // "http://localhost:3000.other.tld". And when the page itself is served
+    // from the intake origin, its own API calls must pass through untouched:
+    // the worker would refuse them and the app would see a thrown TypeError.
+    if (target.origin !== endpointOrigin || !target.pathname.startsWith("/api/intake/")) {
       return originalFetch(input, init)
     }
+    const targetUrl = target.href
     console.info("[repro-extension] proxying fetch →", targetUrl)
 
     // The SDK passes a timeout signal scaled to the payload (30 s + 10 s per

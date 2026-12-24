@@ -1,7 +1,6 @@
 import { useEffect, useState } from "preact/hooks"
+import { validateConfigInput } from "../lib/config-rules"
 import type { ConfigInput } from "../types"
-
-const KEY_RE = /^rp_pk_[A-Za-z0-9]{24}$/
 
 type Props = {
   onSubmit: (input: ConfigInput) => Promise<{ ok: true } | { ok: false; message: string }>
@@ -14,32 +13,6 @@ type Props = {
    * undefined/empty in contexts without a tab (options page).
    */
   defaultOrigin?: string
-}
-
-function validate(input: ConfigInput): string | null {
-  if (input.label.trim().length === 0) return "Label is required."
-  if (!KEY_RE.test(input.projectKey)) {
-    return "Project key must match rp_pk_ followed by 24 letters or digits."
-  }
-  let originUrl: URL
-  try {
-    originUrl = new URL(input.origin)
-  } catch {
-    return "Origin must be a valid URL (e.g. https://staging.acme.com)."
-  }
-  if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") {
-    return "Origin must use http or https."
-  }
-  if (`${originUrl.origin}` !== input.origin) {
-    return "Origin must be scheme + host (+ port) only, with no path."
-  }
-  try {
-    // oxlint-disable-next-line no-new
-    new URL(input.intakeEndpoint)
-  } catch {
-    return "Intake endpoint must be a valid absolute URL."
-  }
-  return null
 }
 
 export function AddConfigForm({
@@ -83,15 +56,25 @@ export function AddConfigForm({
       intakeEndpoint: intakeEndpoint.trim(),
       relatedIssueField,
     }
-    const err = validate(input)
-    if (err) {
-      setError(err)
+    const problem = validateConfigInput(input)
+    if (problem) {
+      setError(problem)
       return
     }
     setError(null)
     setSubmitting(true)
-    const result = await onSubmit(input)
-    setSubmitting(false)
+    let result: { ok: true } | { ok: false; message: string }
+    try {
+      result = await onSubmit(input)
+    } catch (err) {
+      // A rejected save used to leave the button on "Saving…" for good.
+      result = {
+        ok: false,
+        message: `Could not save: ${err instanceof Error ? err.message : String(err)}`,
+      }
+    } finally {
+      setSubmitting(false)
+    }
     if (result.ok) {
       setLabel("")
       setOrigin("")

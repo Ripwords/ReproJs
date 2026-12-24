@@ -20,7 +20,9 @@
 // serializes messages as JSON in MV3, and ArrayBuffer round-trips through
 // JSON as {} without this wrapping.
 
+import { toOrigin } from "../lib/origin"
 import { hasOriginPermission } from "../lib/permissions"
+import { forwardedHeaders } from "../lib/proxy-headers"
 import { listConfigs } from "../lib/storage"
 
 type SerializedBody =
@@ -192,10 +194,11 @@ export function registerProxyHandler(): void {
           reject(sendResponse, "proxy: sender tab origin not in any config")
           return
         }
-        let intakeOrigin: string
-        try {
-          intakeOrigin = new URL(match.intakeEndpoint).origin
-        } catch {
+        // http(s) only. A scheme-less endpoint ("localhost:3003") parses as
+        // a URL whose origin is the string "null" — which is also the origin
+        // of every data:/blob:/file: target, so it must never be compared.
+        const intakeOrigin = toOrigin(match.intakeEndpoint)
+        if (intakeOrigin === null) {
           reject(sendResponse, "proxy: config has unparseable intake endpoint")
           return
         }
@@ -218,24 +221,16 @@ export function registerProxyHandler(): void {
 
         const body = msg.body ? deserializeBody(msg.body) : undefined
 
-        // H1 guard: header ALLOWLIST, not blocklist. A MAIN-world attacker
-        // on an allowlisted tab can post anything in msg.headers, and the
-        // SW-authenticated X-Repro-Origin we attach makes the intake treat
-        // the whole request as trusted. Blocklisting means every new
-        // auth-sensitive or trust-bearing header we don't think of is an
-        // attack. Allowlist is O(1) to audit: only content-type (when not
-        // FormData; fetch owns it with boundary otherwise) is forwarded.
-        // Any other header worth passing gets added here intentionally.
-        const headers: Record<string, string> = {}
-        const suppliedContentType = msg.headers?.["content-type"] ?? msg.headers?.["Content-Type"]
-        if (suppliedContentType && msg.body?.kind !== "formData") {
-          headers["content-type"] = suppliedContentType
-        }
-        // F3 guard: X-Repro-Origin is set from the SW-derived tab origin,
-        // NEVER from msg.pageOrigin or any msg.headers entry (those are
-        // dropped by the allowlist above). A compromised page cannot
-        // claim to speak for a different allowlisted origin.
-        headers["x-repro-origin"] = tabOrigin
+        // H1 + F3 guard: header ALLOWLIST, not blocklist — see
+        // lib/proxy-headers.ts. Only content-type and Idempotency-Key are
+        // taken from the page; X-Repro-Origin is set from the SW-derived tab
+        // origin, NEVER from msg.pageOrigin or any msg.headers entry, so a
+        // compromised page cannot claim to speak for a different allowlisted
+        // origin.
+        const headers = forwardedHeaders(msg.headers, {
+          tabOrigin,
+          isFormData: msg.body?.kind === "formData",
+        })
 
         const response = await fetch(targetUrl.href, {
           method,

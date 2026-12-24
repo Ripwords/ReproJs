@@ -294,7 +294,8 @@ a:visited {
   border-bottom-left-radius: var(--r-md);
   background: var(--accent);
 }
-.cfg[data-permission="pending"] .cfg-stripe {
+.cfg[data-permission="pending"] .cfg-stripe,
+.cfg[data-permission="invalid"] .cfg-stripe {
   background: var(--warn);
 }
 

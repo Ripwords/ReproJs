@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from "preact/hooks"
 import type { Config, ConfigInput } from "../types"
-import { canAddConfig, permissionsToRevoke } from "../lib/config-rules"
+import {
+  canAddConfig,
+  intakeOriginOf,
+  permissionsToRevoke,
+  withPermissionStatus,
+  type PermissionStatus,
+} from "../lib/config-rules"
 import {
   hasOriginPermission,
   removeOriginPermission,
@@ -16,29 +22,8 @@ import {
   updateConfig,
 } from "../lib/storage"
 
-export type PermissionStatus = "granted" | "pending"
+export type { PermissionStatus }
 export type ConfigWithStatus = Config & { permission: PermissionStatus }
-
-function safeIntakeOrigin(endpoint: string): string | null {
-  try {
-    return new URL(endpoint).origin
-  } catch {
-    return null
-  }
-}
-
-async function computeStatus(configs: readonly Config[]): Promise<ConfigWithStatus[]> {
-  return Promise.all(
-    configs.map(async (c) => {
-      const intake = safeIntakeOrigin(c.intakeEndpoint)
-      const [pageOk, intakeOk] = await Promise.all([
-        hasOriginPermission(c.origin),
-        intake ? hasOriginPermission(intake) : Promise.resolve(true),
-      ])
-      return { ...c, permission: pageOk && intakeOk ? "granted" : "pending" }
-    }),
-  )
-}
 
 // The popup dies the instant Chrome shows the native permission prompt, which
 // cancels any pending async JS after the `await requestOriginPermissions(...)`
@@ -53,7 +38,7 @@ export function useConfigs() {
 
   const refresh = useCallback(async () => {
     const [stored, lastIntake] = await Promise.all([listConfigs(), getLastIntakeEndpoint()])
-    const withStatus = await computeStatus(stored)
+    const withStatus = await withPermissionStatus(stored, hasOriginPermission)
     setItems(withStatus)
     setLastIntake(lastIntake)
     setLoading(false)
@@ -77,25 +62,41 @@ export function useConfigs() {
 
   const add = useCallback(
     async (input: ConfigInput): Promise<{ ok: true } | { ok: false; message: string }> => {
-      const intakeOrigin = safeIntakeOrigin(input.intakeEndpoint)
+      // http(s) only. A scheme-less "localhost:3003" parses as a URL whose
+      // origin is "null"; saving it broke every permission call afterwards.
+      const intakeOrigin = intakeOriginOf(input.intakeEndpoint)
       if (intakeOrigin === null) {
-        return { ok: false, message: "Invalid intake endpoint URL." }
+        return {
+          ok: false,
+          message: "Intake endpoint must start with http:// or https://.",
+        }
       }
-      // Read storage rather than `items`: the options page and popup can
-      // both be open, and this hook's state may lag a save made elsewhere.
-      const allowed = canAddConfig(input.origin, await listConfigs())
-      if (!allowed.ok) return allowed
-      // Persist FIRST — survives popup tear-down triggered by the native
-      // permission prompt. setLastIntakeEndpoint captures the explicit choice
-      // so the next Add form pre-fills it.
-      await addConfig(input)
-      await setLastIntakeEndpoint(input.intakeEndpoint)
-      await refresh()
+      try {
+        // Read storage rather than `items`: the options page and popup can
+        // both be open, and this hook's state may lag a save made elsewhere.
+        const allowed = canAddConfig(input.origin, await listConfigs())
+        if (!allowed.ok) return allowed
+        // Persist FIRST — survives popup tear-down triggered by the native
+        // permission prompt. setLastIntakeEndpoint captures the explicit choice
+        // so the next Add form pre-fills it.
+        await addConfig(input)
+        await setLastIntakeEndpoint(input.intakeEndpoint)
+        await refresh()
+      } catch (err) {
+        // Always answer the form, so it never sits on "Saving…".
+        return {
+          ok: false,
+          message: `Could not save: ${err instanceof Error ? err.message : String(err)}`,
+        }
+      }
       // Fire-and-forget the permission request. Whether it resolves before
       // the popup dies or after is irrelevant now: storage is already
       // committed, and chrome.permissions.onAdded will wake up this list
-      // the next time the popup opens.
-      void requestOriginPermissions([input.origin, intakeOrigin])
+      // the next time the popup opens. A rejection leaves the config
+      // "pending" with a Grant button.
+      requestOriginPermissions([input.origin, intakeOrigin]).catch((err: unknown) => {
+        console.warn("[repro-extension] permission request failed", err)
+      })
       return { ok: true }
     },
     [refresh],
@@ -110,8 +111,14 @@ export function useConfigs() {
       // needs it (see permissionsToRevoke). The intake origin is never
       // dropped here: other configs usually point at the same dashboard.
       const remaining = await listConfigs()
-      for (const origin of permissionsToRevoke(target, remaining)) {
-        await removeOriginPermission(origin)
+      try {
+        for (const origin of permissionsToRevoke(target, remaining)) {
+          await removeOriginPermission(origin)
+        }
+      } catch (err) {
+        // The config is already deleted; a permission left behind is
+        // harmless and must not keep the removed row on screen.
+        console.warn("[repro-extension] could not revoke host permission", err)
       }
       await refresh()
     },
@@ -122,12 +129,14 @@ export function useConfigs() {
     async (id: string): Promise<void> => {
       const target = items.find((c) => c.id === id)
       if (!target) return
-      const intakeOrigin = safeIntakeOrigin(target.intakeEndpoint)
-      if (intakeOrigin === null) {
-        void requestOriginPermission(target.origin)
-        return
-      }
-      void requestOriginPermissions([target.origin, intakeOrigin])
+      const intakeOrigin = intakeOriginOf(target.intakeEndpoint)
+      const request =
+        intakeOrigin === null
+          ? requestOriginPermission(target.origin)
+          : requestOriginPermissions([target.origin, intakeOrigin])
+      request.catch((err: unknown) => {
+        console.warn("[repro-extension] permission request failed", err)
+      })
     },
     [items],
   )

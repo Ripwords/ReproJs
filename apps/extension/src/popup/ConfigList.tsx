@@ -80,6 +80,14 @@ function ConfigItem({ config, onRemove, onRegrant, onToggleRelatedIssue }: ItemP
           Remove
         </button>
       </div>
+      {config.permission === "invalid" && (
+        <div class="cfg-warn" role="status">
+          <span>
+            The intake endpoint is not an http:// or https:// URL, so the widget can't load. Remove
+            this origin and add it again.
+          </span>
+        </div>
+      )}
       {config.permission === "pending" && (
         <div class="cfg-warn" role="status">
           <span>Host permission needed — the widget won't load until granted.</span>

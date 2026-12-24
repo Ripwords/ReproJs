@@ -76,33 +76,47 @@ async function tryInject(tabId: number, url: string): Promise<void> {
     return
   }
 
+  // http(s) only: a scheme-less endpoint parses as a URL whose origin is the
+  // string "null", and chrome.permissions rejects the pattern "null/*".
+  const intakeOrigin = toOrigin(match.intakeEndpoint)
+  if (intakeOrigin === null) {
+    release()
+    console.warn(
+      `[repro-extension] skip inject for ${match.origin}: intake endpoint "${match.intakeEndpoint}" is not an http(s) URL. Remove the config in the popup and add it again.`,
+    )
+    return
+  }
+
   // Permission may have been revoked in chrome://extensions between tab load
   // and here. Check first so we emit a clear log line instead of a noisy
   // scripting error.
-  const hasPagePermission = await hasOriginPermission(match.origin)
-  if (!owns()) return
-  if (!hasPagePermission) {
-    release()
-    console.debug("[repro-extension] skip inject: page origin permission missing", match.origin)
-    return
-  }
-
-  let intakeOrigin: string
-  try {
-    intakeOrigin = new URL(match.intakeEndpoint).origin
-  } catch {
-    release()
-    console.debug("[repro-extension] bad intakeEndpoint in config", match.id)
-    return
-  }
-
+  //
   // The proxy fetch runs from the service worker, which needs host
   // permission on the intake origin as well. Without it the widget mounts
   // fine and every submission dies with an opaque "Failed to fetch". Refuse
   // to inject and say why; the popup shows the same config as "pending"
   // with a Grant button.
-  const hasIntakePermission = await hasOriginPermission(intakeOrigin)
-  if (!owns()) return
+  //
+  // Both checks sit in a try: chrome.permissions rejects on a pattern it
+  // cannot parse, and an uncaught rejection here would leave this tab's slot
+  // reserved, so no later trigger could inject until the next navigation.
+  let hasPagePermission: boolean
+  let hasIntakePermission: boolean
+  try {
+    hasPagePermission = await hasOriginPermission(match.origin)
+    if (!owns()) return
+    hasIntakePermission = await hasOriginPermission(intakeOrigin)
+    if (!owns()) return
+  } catch (err) {
+    release()
+    console.warn("[repro-extension] skip inject: permission check failed", match.origin, err)
+    return
+  }
+  if (!hasPagePermission) {
+    release()
+    console.debug("[repro-extension] skip inject: page origin permission missing", match.origin)
+    return
+  }
   if (!hasIntakePermission) {
     release()
     console.warn(
